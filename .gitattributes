@@ -1,0 +1,7 @@
+# Normalise to LF in the repository. The service is developed on Windows but built and
+# run on Linux (Render, Docker), so committing CRLF would break shell scripts and make
+# every diff noisy.
+* text=auto eol=lf
+
+# Keep the lockfile out of diffs and merge noise.
+package-lock.json -diff linguist-generated=true

@@ -1,0 +1,171 @@
+export interface LocalDateTimeParts {
+  year: number;
+  month: number;
+  day: number;
+  hour: number;
+  minute: number;
+  second: number;
+  weekday: number; // 0 = Sun, 1 = Mon, ..., 5 = Fri, 6 = Sat
+  dateIso: string; // YYYY-MM-DD
+}
+
+const WEEKDAY_MAP: Record<string, number> = {
+  Sun: 0,
+  Mon: 1,
+  Tue: 2,
+  Wed: 3,
+  Thu: 4,
+  Fri: 5,
+  Sat: 6,
+};
+
+export function getLocalParts(date: Date, timeZone = 'Asia/Dubai'): LocalDateTimeParts {
+  const formatter = new Intl.DateTimeFormat('en-US', {
+    timeZone,
+    year: 'numeric',
+    month: '2-digit',
+    day: '2-digit',
+    hour: '2-digit',
+    minute: '2-digit',
+    second: '2-digit',
+    weekday: 'short',
+    hour12: false,
+  });
+
+  const parts = formatter.formatToParts(date);
+  const byType = new Map(parts.map((p) => [p.type, p.value]));
+
+  const year = Number(byType.get('year'));
+  const month = Number(byType.get('month'));
+  const day = Number(byType.get('day'));
+  let hour = Number(byType.get('hour'));
+  if (hour === 24) hour = 0;
+  const minute = Number(byType.get('minute'));
+  const second = Number(byType.get('second'));
+  const weekdayStr = byType.get('weekday') ?? 'Sun';
+  const weekday = WEEKDAY_MAP[weekdayStr] ?? 0;
+
+  const dateIso = `${String(year).padStart(4, '0')}-${String(month).padStart(2, '0')}-${String(day).padStart(2, '0')}`;
+
+  return { year, month, day, hour, minute, second, weekday, dateIso };
+}
+
+export function isWeekendInZone(date: Date, timeZone = 'Asia/Dubai'): boolean {
+  const { weekday } = getLocalParts(date, timeZone);
+  // Plan section 6: "Timezone Asia/Dubai. Skips Friday and Saturday."
+  return weekday === 5 || weekday === 6;
+}
+
+export function addCalendarDays(dateIso: string, deltaDays: number): string {
+  const [y, m, d] = dateIso.split('-').map(Number);
+  const dt = new Date(Date.UTC(y!, m! - 1, d! + deltaDays));
+  const yy = dt.getUTCFullYear();
+  const mm = String(dt.getUTCMonth() + 1).padStart(2, '0');
+  const dd = String(dt.getUTCDate()).padStart(2, '0');
+  return `${yy}-${mm}-${dd}`;
+}
+
+export function addWorkdays(dateIso: string, workdays: number, timeZone = 'Asia/Dubai'): string {
+  // A non-finite or fractional count would never reach 0 and would spin forever,
+  // hanging the sweep. Fail loudly instead: this runs unattended every 15 minutes.
+  if (!Number.isInteger(workdays)) {
+    throw new TypeError(`addWorkdays requires an integer number of workdays, got ${workdays}`);
+  }
+
+  let cursor = dateIso;
+  let remaining = workdays;
+  const step = workdays >= 0 ? 1 : -1;
+  while (remaining !== 0) {
+    cursor = addCalendarDays(cursor, step);
+    const noonUtc = localDateTimeToUtc(cursor, 12, 0, timeZone);
+    if (!isWeekendInZone(noonUtc, timeZone)) {
+      remaining -= step;
+    }
+  }
+  return cursor;
+}
+
+/**
+ * Working days between two dates, excluding the weekend in `timeZone`.
+ * Used to say "blocked for 6 working days" rather than counting idle weekends.
+ */
+export function countWorkdaysBetween(
+  fromDateIso: string,
+  toDateIso: string,
+  timeZone = 'Asia/Dubai',
+): number {
+  const total = diffCalendarDays(fromDateIso, toDateIso);
+  if (total <= 0) return 0;
+
+  let count = 0;
+  for (let i = 1; i <= total; i += 1) {
+    const day = addCalendarDays(fromDateIso, i);
+    const noonUtc = localDateTimeToUtc(day, 12, 0, timeZone);
+    if (!isWeekendInZone(noonUtc, timeZone)) count += 1;
+  }
+  return count;
+}
+
+export function diffCalendarDays(fromDateIso: string, toDateIso: string): number {
+  const [fy, fm, fd] = fromDateIso.split('-').map(Number);
+  const [ty, tm, td] = toDateIso.split('-').map(Number);
+  const a = Date.UTC(fy!, fm! - 1, fd!);
+  const b = Date.UTC(ty!, tm! - 1, td!);
+  return Math.round((b - a) / 86_400_000);
+}
+
+/**
+ * Converts a local wall-clock date + hour/minute in `timeZone` into a UTC Date.
+ * Uses iterative offset resolution so it works cleanly for Asia/Dubai (+04:00) and other zones.
+ */
+export function localDateTimeToUtc(
+  dateIso: string,
+  hour: number,
+  minute: number,
+  timeZone = 'Asia/Dubai',
+): Date {
+  const [y, m, d] = dateIso.split('-').map(Number);
+  const utcGuess = Date.UTC(y!, m! - 1, d!, hour, minute, 0, 0);
+
+  const probe = new Date(utcGuess);
+  const local = getLocalParts(probe, timeZone);
+  const localAsUtc = Date.UTC(
+    local.year,
+    local.month - 1,
+    local.day,
+    local.hour,
+    local.minute,
+    0,
+    0,
+  );
+  const offsetMs = localAsUtc - utcGuess;
+  const corrected = new Date(utcGuess - offsetMs);
+
+  // Second pass handles any rare DST boundary edge
+  const check = getLocalParts(corrected, timeZone);
+  const checkAsUtc = Date.UTC(check.year, check.month - 1, check.day, check.hour, check.minute, 0, 0);
+  const diff2 = checkAsUtc - utcGuess;
+  return diff2 === 0 ? corrected : new Date(corrected.getTime() - diff2);
+}
+
+export function getMonthStartUtc(now: Date, timeZone = 'Asia/Dubai'): Date {
+  const local = getLocalParts(now, timeZone);
+  const firstDay = `${String(local.year).padStart(4, '0')}-${String(local.month).padStart(2, '0')}-01`;
+  return localDateTimeToUtc(firstDay, 0, 0, timeZone);
+}
+
+export function getDayStartUtc(now: Date, timeZone = 'Asia/Dubai'): Date {
+  const local = getLocalParts(now, timeZone);
+  return localDateTimeToUtc(local.dateIso, 0, 0, timeZone);
+}
+
+export function isValidIsoDate(val: string): boolean {
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(val)) return false;
+  const [y, m, d] = val.split('-').map(Number);
+  const dt = new Date(Date.UTC(y!, m! - 1, d!));
+  return (
+    dt.getUTCFullYear() === y &&
+    dt.getUTCMonth() === m! - 1 &&
+    dt.getUTCDate() === d
+  );
+}

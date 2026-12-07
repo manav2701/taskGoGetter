@@ -1,0 +1,39 @@
+{
+  "name": "project-pulse",
+  "version": "1.0.0",
+  "description": "Slack-native task accountability engine powered by Slack Lists, Postgres, and Gemini.",
+  "type": "module",
+  "main": "dist/index.js",
+  "scripts": {
+    "dev": "tsx watch src/index.ts",
+    "build": "tsc && node -e \"import('node:fs').then(fs => fs.cpSync('src/db/migrations', 'dist/db/migrations', { recursive: true }))\"",
+    "start": "node dist/index.js",
+    "typecheck": "tsc --noEmit",
+    "test": "vitest run",
+    "test:watch": "vitest",
+    "db:migrate": "tsx src/cli/migrate.ts",
+    "list:bootstrap": "tsx src/cli/bootstrap-list.ts",
+    "sweep:once": "tsx src/cli/sweep-once.ts",
+    "dashboard:link": "tsx src/cli/dashboard-link.ts"
+  },
+  "engines": {
+    "node": ">=22.0.0"
+  },
+  "dependencies": {
+    "@google/genai": "^3.7.0",
+    "@slack/bolt": "^5.2.0",
+    "@slack/web-api": "^8.6.0",
+    "croner": "^11.1.0",
+    "dotenv": "^18.0.10",
+    "pg": "^8.23.1",
+    "zod": "^4.6.7"
+  },
+  "devDependencies": {
+    "@electric-sql/pglite": "^0.6.1",
+    "@types/node": "^26.6.11",
+    "@types/pg": "^8.23.1",
+    "tsx": "^4.23.15",
+    "typescript": "^7.0.2",
+    "vitest": "^5.1.2"
+  }
+}

@@ -1,0 +1,58 @@
+services:
+  - type: web
+    name: project-pulse
+    runtime: node
+    plan: free
+    region: frankfurt
+    buildCommand: npm ci && npm run build
+    startCommand: npm start
+    healthCheckPath: /healthz
+    envVars:
+      - key: NODE_ENV
+        value: production
+      - key: TZ
+        value: Asia/Dubai
+      - key: DRY_RUN
+        value: "true"
+      - key: RUNG4_POST_TO_CHANNEL
+        value: "true"
+      - key: AI_PROVIDER
+        value: gemini
+      - key: AI_PDF_ENGINE
+        value: auto
+      - key: GEMINI_MODEL_CHEAP
+        value: gemini-3.1-flash-lite
+      - key: GEMINI_MODEL_CAPABLE
+        value: gemini-3.8-flash
+      - key: GEMINI_MAX_OUTPUT_TOKENS
+        value: "350"
+      - key: SWEEP_CRON
+        value: "*/15 * * * *"
+      - key: DM_STAGGER_MS
+        value: "1500"
+      - key: BLOCKED_CHECKIN_WORKDAYS
+        value: "4"
+      - key: BLOCKED_MANAGER_NOTIFY_AFTER
+        value: "2"
+      - key: SLACK_BOT_TOKEN
+        sync: false
+      - key: SLACK_APP_TOKEN
+        sync: false
+      - key: SLACK_SIGNING_SECRET
+        sync: false
+      - key: PULSE_LIST_ID
+        sync: false
+      - key: PULSE_MANAGER_ID
+        sync: false
+      - key: PULSE_CHANNEL_ID
+        sync: false
+      - key: DASHBOARD_SECRET
+        sync: false
+      - key: BASE_URL
+        sync: false
+      - key: DATABASE_URL
+        sync: false
+      - key: GEMINI_API_KEY
+        sync: false
+      - key: OPENROUTER_API_KEY
+        sync: false
