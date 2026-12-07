@@ -14,7 +14,8 @@
     "db:migrate": "tsx src/cli/migrate.ts",
     "list:bootstrap": "tsx src/cli/bootstrap-list.ts",
     "sweep:once": "tsx src/cli/sweep-once.ts",
-    "dashboard:link": "tsx src/cli/dashboard-link.ts"
+    "dashboard:link": "tsx src/cli/dashboard-link.ts",
+    "dashboard:preview": "tsx src/cli/preview-dashboard.ts"
   },
   "engines": {
     "node": ">=22.0.0"
