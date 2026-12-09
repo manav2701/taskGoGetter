@@ -61,6 +61,7 @@ export function createTestConfig(overrides: Partial<AppConfig> = {}): AppConfig 
     OPENROUTER_API_KEY: undefined,
     OPENROUTER_MODEL_CHEAP: '',
     OPENROUTER_MODEL_VISION: '',
+    OPENROUTER_MODEL_AUDIO: '',
     DASHBOARD_SECRET: 'super-secret-dashboard-key-for-tests-only',
     TZ: 'Asia/Dubai',
     DRY_RUN: false,

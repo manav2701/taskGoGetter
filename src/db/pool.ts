@@ -19,12 +19,23 @@ export function createPgPool(connectionString: string): Pool {
   const config: PoolConfig = {
     connectionString,
     max: 10,
-    idleTimeoutMillis: 30_000,
+    // A new connection costs several round trips (TCP, TLS, auth), which is slow when
+    // the database is a long way off. Keep idle ones for just under the 5 minutes after
+    // which Neon suspends an idle compute, so a page load right after another reuses one.
+    idleTimeoutMillis: 240_000,
+    keepAlive: true,
     connectionTimeoutMillis: 10_000,
     ssl: !isLocalhost && !sslDisabled ? { rejectUnauthorized: false } : undefined,
   };
 
-  return new Pool(config);
+  const pool = new Pool(config);
+  // Without a listener, an error on an idle connection (Neon suspending the compute, a
+  // network blip) is an unhandled 'error' event and takes the whole process down. The
+  // pool discards the broken client and opens a fresh one on the next query.
+  pool.on('error', (error) => {
+    console.warn('[db] idle connection error (discarded):', error.message);
+  });
+  return pool;
 }
 
 export class PgExecutor implements SqlExecutor {

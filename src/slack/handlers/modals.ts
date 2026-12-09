@@ -2,8 +2,8 @@ import type { App } from '@slack/bolt';
 import type { AppConfig } from '../../config/env.js';
 import type { SqlExecutor } from '../../db/pool.js';
 import { openBlockedEpisode } from '../../db/repositories/blocked.js';
-import { getTaskDraft, markTaskDraftConsumed } from '../../db/repositories/drafts.js';
-import { getTaskById, updateTaskLocalFields, upsertTasks } from '../../db/repositories/tasks.js';
+import { getTaskDraft } from '../../db/repositories/drafts.js';
+import { getTaskById, updateTaskLocalFields } from '../../db/repositories/tasks.js';
 import { recordAppEvent } from '../../db/repositories/telemetry.js';
 import { addWorkdays, getLocalParts, isValidIsoDate } from '../../engine/dates.js';
 import {
@@ -11,6 +11,7 @@ import {
   extractFileExtension,
   type SlackUploadedFileMeta,
 } from '../../proof/downloader.js';
+import { assignDraftTasks } from '../../plan/assign.js';
 import type { ProofPipeline } from '../../proof/pipeline.js';
 import { sendBackSubmittedProof } from '../../proof/review-actions.js';
 import { CALLBACK_IDS } from '../blocks.js';
@@ -214,42 +215,29 @@ export function registerModalHandlers(
 
     await ack();
 
-    const claimed = await markTaskDraftConsumed(db, draftId);
-    if (!claimed) return;
-
     try {
-      const createdTitles: string[] = [];
-      for (const row of parsedRows) {
-        const itemId = await listRepo.createTaskRow(draft.listId, {
-          title: row.title,
-          ownerSlackId: row.ownerSlackId,
-          dueDate: row.dueDate,
-          doneWhen: row.doneWhen,
-          status: 'Not started',
-        });
+      const result = await assignDraftTasks({
+        db,
+        slack,
+        listRepo,
+        draftId,
+        rows: parsedRows,
+        actorId: body.user.id,
+      });
+      if (result.alreadyAssigned) return;
 
-        await upsertTasks(db, [
-          {
-            slackListId: draft.listId,
-            slackItemId: itemId,
-            title: row.title,
-            ownerSlackId: row.ownerSlackId,
-            dueDate: row.dueDate,
-            status: 'Not started',
-            doneWhen: row.doneWhen,
-            proofLink: null,
-            proofFileIds: [],
-            createdBy: body.user.id,
-          },
-        ]);
-
-        createdTitles.push(`• *${row.title}* → <@${row.ownerSlackId}> (due ${row.dueDate})`);
-      }
-
+      const lines = result.created.map(
+        (t) => `• *${t.title}* → <@${t.ownerSlackId}> (due ${t.dueDate})`,
+      );
+      const failedLines = result.failed.map((f) => `• ${f.title}: ${f.error}`);
       await slack.postMessage({
         kind: 'dm',
         userId: body.user.id,
-        text: `Created ${createdTitles.length} task${createdTitles.length === 1 ? '' : 's'} in the List:\n${createdTitles.join('\n')}`,
+        text:
+          `Created ${lines.length} task${lines.length === 1 ? '' : 's'} in the List:\n${lines.join('\n')}` +
+          (failedLines.length > 0
+            ? `\n\nThese could not be created:\n${failedLines.join('\n')}`
+            : ''),
         contextLabel: `assign_created:${draftId}`,
       });
     } catch (error) {

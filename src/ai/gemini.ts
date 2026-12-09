@@ -60,6 +60,7 @@ export function geminiModelOptions(at: Date = new Date()): ModelOption[] {
       id,
       label: id === 'gemini-3.1-flash-lite' ? 'Gemini 3.1 Flash-Lite' : 'Gemini 3.8 Flash',
       vision: true,
+      audio: true,
       files: true,
       structuredOutput: true,
       inPerM,

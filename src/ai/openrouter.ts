@@ -26,9 +26,10 @@ const OPENROUTER_BASE = 'https://openrouter.ai/api/v1';
  */
 
 interface ChatContentPart {
-  type: 'text' | 'image_url' | 'file';
+  type: 'text' | 'image_url' | 'file' | 'input_audio';
   text?: string;
   image_url?: { url: string };
+  input_audio?: { data: string; format: string };
   file?: { filename: string; file_data: string };
 }
 
@@ -83,6 +84,13 @@ export class OpenRouterClient implements AiClient {
       const { mimeType, bytes, filename } = request.file;
       if (mimeType.startsWith('image/')) {
         content.push({ type: 'image_url', image_url: { url: dataUrl(mimeType, bytes) } });
+      } else if (mimeType.startsWith('audio/')) {
+        // OpenAI-style audio part: raw base64 (no data: prefix) plus a short format name.
+        const format = mimeType.includes('mpeg') || mimeType.includes('mp3') ? 'mp3' : 'wav';
+        content.push({
+          type: 'input_audio',
+          input_audio: { data: bytes.toString('base64'), format },
+        });
       } else {
         isPdf = mimeType === 'application/pdf';
         content.push({
@@ -208,6 +216,7 @@ export function parseCatalogModel(raw: RawCatalogModel): ModelOption | null {
     id: raw.id,
     label: raw.name ?? raw.id,
     vision: modalities.includes('image'),
+    audio: modalities.includes('audio'),
     files: modalities.includes('file'),
     structuredOutput:
       params.includes('response_format') || params.includes('structured_outputs'),

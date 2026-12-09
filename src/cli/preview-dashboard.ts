@@ -33,6 +33,7 @@ import { signDashboardToken } from '../web/auth.js';
 import { createHttpHandler } from '../web/server.js';
 
 const PORT = Number(process.env.PREVIEW_PORT ?? 4000);
+let previewRowCounter = 0;
 const TZ = 'Asia/Dubai';
 const LIST_ID = 'F09PREVIEW1';
 
@@ -80,6 +81,7 @@ function previewConfig(): AppConfig {
     OPENROUTER_API_KEY: undefined,
     OPENROUTER_MODEL_CHEAP: '',
     OPENROUTER_MODEL_VISION: '',
+    OPENROUTER_MODEL_AUDIO: '',
     DASHBOARD_SECRET: 'preview-dashboard-secret-at-least-16-chars',
     TZ,
     DRY_RUN: true,
@@ -386,17 +388,76 @@ async function main(): Promise<void> {
     updateTaskCells: async (_listId: string, rowId: string, patch: Record<string, unknown>) => {
       console.info(`[preview][list] would update ${rowId}:`, patch);
     },
+    createTaskRow: async (_listId: string, input: { title: string }) => {
+      previewRowCounter += 1;
+      console.info(`[preview][list] would create row "${input.title}"`);
+      return `Rec_preview_${previewRowCounter}`;
+    },
   } as unknown as SlackListRepo;
 
   // No OpenRouter key in the preview, so the catalog is deliberately unreachable —
   // the AI tab should degrade to the Gemini options rather than erroring.
-  const ai = new AiRouter({
+  const realAi = new AiRouter({
     config,
     db,
     fetchImpl: async () => {
       throw new Error('preview mode: OpenRouter catalog not fetched');
     },
   });
+
+  // Drafting and transcription are answered locally so the composer can be tried with
+  // no key and no network. Everything else (settings, model list) is the real router.
+  const previewToday = getLocalParts(new Date(), TZ).dateIso;
+  const dayFromNow = (offset: number): string => addCalendarDays(previewToday, offset);
+  const ai = Object.create(realAi) as AiRouter;
+  ai.run = (async (capability: string, request: { schemaName: string }) => {
+    await new Promise((r) => setTimeout(r, 900));
+    if (request.schemaName === 'transcript') {
+      return {
+        data: {
+          transcript:
+            'Sarah needs to finish the vendor review by Thursday. Omar should prepare the board deck for the fifth, and Layla books the venue for the offsite before the end of next week.',
+        },
+        provider: 'gemini',
+        model: `preview-${capability}`,
+        tokensIn: 1800,
+        tokensOut: 60,
+        estimatedCostUsd: 0.0015,
+      };
+    }
+    return {
+      data: {
+        tasks: [
+          {
+            title: 'Finish the vendor review',
+            owner_hint: 'Sarah',
+            due_date: dayFromNow(3),
+            done_when: 'A link to the completed vendor review document in the shared drive',
+            confidence: 0.93,
+          },
+          {
+            title: 'Prepare the board deck',
+            owner_hint: 'Omar',
+            due_date: dayFromNow(5),
+            done_when: 'The board deck file attached, covering Q4 results and next quarter plan',
+            confidence: 0.88,
+          },
+          {
+            title: 'Book the venue for the offsite',
+            owner_hint: 'Priya',
+            due_date: '',
+            done_when: 'A screenshot of the venue booking confirmation',
+            confidence: 0.45,
+          },
+        ],
+      },
+      provider: 'gemini',
+      model: `preview-${capability}`,
+      tokensIn: 420,
+      tokensOut: 310,
+      estimatedCostUsd: 0.0009,
+    };
+  }) as unknown as AiRouter['run'];
 
   const handler = createHttpHandler({
     config,
@@ -417,7 +478,7 @@ async function main(): Promise<void> {
     // token to copy by hand. The real service has no such route.
     if ((req.url ?? '/') === '/') {
       const token = signDashboardToken(config.DASHBOARD_SECRET);
-      res.writeHead(302, { Location: `/d/${token}?tab=board` });
+      res.writeHead(302, { Location: `/d/${token}?tab=home` });
       res.end();
       return;
     }

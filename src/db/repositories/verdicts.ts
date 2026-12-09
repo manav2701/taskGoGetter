@@ -1,4 +1,5 @@
 import type { SqlExecutor } from '../pool.js';
+import { getMonthlyAiUsageOutsideVerdicts } from './usage.js';
 import type {
   MeetsCriteria,
   VerdictOutcome,
@@ -173,10 +174,12 @@ export async function getMonthlyGeminiUsage(
     [monthStart.toISOString()],
   );
   const row = res.rows[0];
+  // Drafting and transcription are billed too; the figure shown is the whole month.
+  const other = await getMonthlyAiUsageOutsideVerdicts(db, monthStart);
   return {
-    tokensIn: Number(row?.tokens_in ?? 0),
-    tokensOut: Number(row?.tokens_out ?? 0),
-    estimatedCostUsd: Number(row?.cost ?? 0),
+    tokensIn: Number(row?.tokens_in ?? 0) + other.tokensIn,
+    tokensOut: Number(row?.tokens_out ?? 0) + other.tokensOut,
+    estimatedCostUsd: Number(row?.cost ?? 0) + other.costUsd,
     verdictCount: Number(row?.cnt ?? 0),
   };
 }

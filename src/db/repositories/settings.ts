@@ -10,6 +10,8 @@ export const AiSettingsSchema = z.object({
   textModel: z.string(),
   /** Model for images and scanned PDFs; must be vision-capable. '' = auto-pick cheapest. */
   visionModel: z.string(),
+  /** Model that transcribes a recorded request; must accept audio. '' = auto-pick. */
+  audioModel: z.string().default(''),
   maxOutputTokens: z.number().int().positive().max(4000),
   pdfEngine: z.enum(['auto', 'native', 'mistral-ocr']),
 });
@@ -29,6 +31,7 @@ export function defaultAiSettings(env: {
   GEMINI_MODEL_CAPABLE: string;
   OPENROUTER_MODEL_CHEAP: string;
   OPENROUTER_MODEL_VISION: string;
+  OPENROUTER_MODEL_AUDIO: string;
   GEMINI_MAX_OUTPUT_TOKENS: number;
   AI_PDF_ENGINE: PdfEngine;
 }): AiSettings {
@@ -37,6 +40,7 @@ export function defaultAiSettings(env: {
     provider: env.AI_PROVIDER,
     textModel: openrouter ? env.OPENROUTER_MODEL_CHEAP : env.GEMINI_MODEL_CHEAP,
     visionModel: openrouter ? env.OPENROUTER_MODEL_VISION : env.GEMINI_MODEL_CAPABLE,
+    audioModel: openrouter ? env.OPENROUTER_MODEL_AUDIO : env.GEMINI_MODEL_CAPABLE,
     maxOutputTokens: env.GEMINI_MAX_OUTPUT_TOKENS,
     pdfEngine: env.AI_PDF_ENGINE,
   };

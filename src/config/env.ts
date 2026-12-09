@@ -48,11 +48,20 @@ const envSchema = z.object({
   // can do the job. Avoids pinning a model id that may be renamed or retired.
   OPENROUTER_MODEL_CHEAP: z.string().default(''),
   OPENROUTER_MODEL_VISION: z.string().default(''),
+  OPENROUTER_MODEL_AUDIO: z.string().default(''),
 
   // Security & Dashboard
   DASHBOARD_SECRET: z
     .string()
     .min(16, 'DASHBOARD_SECRET must be at least 16 characters'),
+
+  // Optional: lets a manager sign in to the dashboard directly, without asking Slack
+  // for a link. Unset (or blank) leaves the Slack link as the only way in. It is a
+  // shared secret, so it has to be long enough to resist guessing.
+  DASHBOARD_ACCESS_CODE: z.preprocess(
+    (v) => (typeof v === 'string' && v.trim() === '' ? undefined : v),
+    z.string().min(12, 'DASHBOARD_ACCESS_CODE must be at least 12 characters').optional(),
+  ),
 
   // Scheduler & Safety
   TZ: z.string().default('Asia/Dubai'),

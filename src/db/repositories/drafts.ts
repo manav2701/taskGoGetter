@@ -66,3 +66,61 @@ export async function markTaskDraftConsumed(db: SqlExecutor, id: string): Promis
   );
   return (res.rowCount ?? 0) > 0;
 }
+
+export interface TaskDraftSummary {
+  id: string;
+  createdBy: string;
+  prompt: string;
+  taskCount: number;
+  createdAt: Date;
+  consumedAt: Date | null;
+}
+
+/** Newest plans first: those waiting for approval and those already assigned. */
+export async function listRecentTaskDrafts(
+  db: SqlExecutor,
+  limit = 12,
+): Promise<TaskDraftSummary[]> {
+  const res = await db.query<{
+    id: string;
+    created_by: string;
+    prompt: string;
+    task_count: string | number;
+    created_at: Date | string;
+    consumed_at: Date | string | null;
+  }>(
+    `SELECT id, created_by, prompt, jsonb_array_length(tasks_json) AS task_count,
+            created_at, consumed_at
+     FROM task_drafts
+     ORDER BY created_at DESC
+     LIMIT $1`,
+    [limit],
+  );
+  return res.rows.map((r) => ({
+    id: r.id,
+    createdBy: r.created_by,
+    prompt: r.prompt,
+    taskCount: Number(r.task_count),
+    createdAt: new Date(r.created_at),
+    consumedAt: r.consumed_at ? new Date(r.consumed_at) : null,
+  }));
+}
+
+/** Saves the manager's edits to a plan that has not been approved yet. */
+export async function updateTaskDraftTasks(
+  db: SqlExecutor,
+  id: string,
+  tasks: DraftTaskProposal[],
+): Promise<boolean> {
+  const res = await db.query(
+    `UPDATE task_drafts SET tasks_json = $2::jsonb WHERE id = $1 AND consumed_at IS NULL`,
+    [id, JSON.stringify(tasks)],
+  );
+  return (res.rowCount ?? 0) > 0;
+}
+
+/** Throws away a plan nobody approved. An approved plan is a record and stays. */
+export async function discardTaskDraft(db: SqlExecutor, id: string): Promise<boolean> {
+  const res = await db.query(`DELETE FROM task_drafts WHERE id = $1 AND consumed_at IS NULL`, [id]);
+  return (res.rowCount ?? 0) > 0;
+}

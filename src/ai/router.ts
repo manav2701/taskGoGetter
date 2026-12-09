@@ -111,13 +111,20 @@ export class AiRouter {
    * depends on a model id staying available.
    */
   async resolveModel(settings: AiSettings, capability: AiCapability): Promise<string> {
-    const configured = capability === 'vision' ? settings.visionModel : settings.textModel;
+    const configured =
+      capability === 'vision'
+        ? settings.visionModel
+        : capability === 'audio'
+          ? settings.audioModel
+          : settings.textModel;
     if (configured.trim()) return configured.trim();
 
     if (settings.provider === 'gemini') {
-      return capability === 'vision'
-        ? this.deps.config.GEMINI_MODEL_CAPABLE
-        : this.deps.config.GEMINI_MODEL_CHEAP;
+      // Reading images and hearing speech both want the stronger model; plain text
+      // drafting and link checks run on the cheap one.
+      return capability === 'text'
+        ? this.deps.config.GEMINI_MODEL_CHEAP
+        : this.deps.config.GEMINI_MODEL_CAPABLE;
     }
 
     if (!this.catalog) {
@@ -125,15 +132,15 @@ export class AiRouter {
     }
 
     const models = await this.catalog.list();
-    const eligible = models
-      .filter((m) => (capability === 'vision' ? m.vision : true))
-      .filter(isCostEfficient);
+    const canServe = (m: ModelOption): boolean =>
+      capability === 'vision' ? m.vision : capability === 'audio' ? m.audio : true;
+    const eligible = models.filter(canServe).filter(isCostEfficient);
 
-    const pick = eligible[0] ?? models.find((m) => (capability === 'vision' ? m.vision : true));
+    const pick = eligible[0] ?? models.find(canServe);
     if (!pick) {
       throw new Error(
         `No OpenRouter model found that supports structured output${
-          capability === 'vision' ? ' and image input' : ''
+          capability === 'vision' ? ' and image input' : capability === 'audio' ? ' and audio input' : ''
         }`,
       );
     }

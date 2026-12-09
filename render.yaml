@@ -48,6 +48,9 @@ services:
         sync: false
       - key: DASHBOARD_SECRET
         sync: false
+      # Optional. Set 12+ characters to let managers sign in at the site root without Slack.
+      - key: DASHBOARD_ACCESS_CODE
+        sync: false
       - key: BASE_URL
         sync: false
       - key: DATABASE_URL

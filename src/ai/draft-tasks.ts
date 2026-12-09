@@ -151,7 +151,10 @@ export async function draftTasksFromPrompt(input: {
     `Current date in ${tz}: ${todayLabel}. Note: workweek is Sunday-Thursday; Friday and Saturday are the weekend.`,
     'Resolve relative dates like "Thursday", "tomorrow", "next week", or "the 5th" into YYYY-MM-DD relative to today.',
     'Do NOT invent Slack user IDs; put the person name/hint as spoken in owner_hint.',
-    'Write a concrete, verifiable "done_when" line for every task.',
+    'Turn the request into a clean plan, but keep the intent of the request: never invent tasks, owners or dates that were not asked for. Leave owner_hint and due_date empty when the request does not say.',
+    'Write every title as a short imperative that starts with a verb and stays under 80 characters. Keep names and deadlines out of the title; they have their own fields.',
+    'If one sentence holds several separate pieces of work, split them into separate tasks.',
+    'Write "done_when" as something the owner can prove by attaching a link, a file or a screenshot, for example "A link to the signed vendor review in the shared drive". Never use vague criteria such as "completed" or "finished".',
     rosterHints ? `Known workspace names (for hint matching only): ${rosterHints}` : '',
   ]
     .filter(Boolean)

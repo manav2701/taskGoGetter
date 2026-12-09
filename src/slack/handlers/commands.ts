@@ -13,6 +13,7 @@ import {
 } from '../../db/repositories/recurring.js';
 import { listOpenTasks } from '../../db/repositories/tasks.js';
 import { recordAppEvent } from '../../db/repositories/telemetry.js';
+import { recordAiUsage } from '../../db/repositories/usage.js';
 import { getLocalParts, isValidIsoDate } from '../../engine/dates.js';
 import type { TaskSweeper } from '../../engine/sweeper.js';
 import type { RecurringCadence } from '../../types/domain.js';
@@ -147,6 +148,15 @@ export function registerCommandHandlers(
           timeZone: config.TZ,
         });
 
+        await recordAiUsage(db, {
+          kind: 'draft',
+          model: (await ai.settings()).textModel || 'auto',
+          tokensIn: drafted.tokensIn,
+          tokensOut: drafted.tokensOut,
+          costUsd: drafted.estimatedCostUsd,
+          createdBy: command.user_id,
+        }).catch(() => undefined);
+
         const draftId = crypto.randomUUID();
         await saveTaskDraft(db, {
           id: draftId,
@@ -176,7 +186,7 @@ export function registerCommandHandlers(
           });
           return;
         }
-        const url = createSignedDashboardUrl(config);
+        const url = createSignedDashboardUrl(config, { userId: command.user_id });
         if (!url) {
           await respond({
             response_type: 'ephemeral',

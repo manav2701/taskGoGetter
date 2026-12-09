@@ -16,7 +16,7 @@ import type { z } from 'zod';
 export type AiProviderName = 'gemini' | 'openrouter';
 
 /** What a request needs from the model, used to pick a model that can serve it. */
-export type AiCapability = 'text' | 'vision';
+export type AiCapability = 'text' | 'vision' | 'audio';
 
 export interface AiInputFile {
   bytes: Buffer;
@@ -68,6 +68,8 @@ export interface ModelOption {
   label: string;
   /** Can read images and scanned pages. */
   vision: boolean;
+  /** Accepts spoken audio as input (used to transcribe a recorded request). */
+  audio: boolean;
   /** Accepts PDFs/files natively (no separate OCR pass needed). */
   files: boolean;
   /** Enforces a JSON schema on the response. */
