@@ -37,25 +37,17 @@ export const CANONICAL_PULSE_LIST_SCHEMA: SlackListsSchemaColumn[] = [
     key: 'owner',
     name: 'Owner',
     type: 'user',
-    options: {
-      show_member_name: true,
-      notify_users: false,
-    },
   },
   {
     key: 'due',
     name: 'Due',
     type: 'date',
-    options: {
-      date_format: 'YYYY-MM-DD',
-    },
   },
   {
     key: 'status',
     name: 'Status',
     type: 'select',
     options: {
-      format: 'single_select',
       choices: [
         { value: 'not_started', label: 'Not started', color: 'gray' },
         { value: 'in_progress', label: 'In progress', color: 'blue' },
