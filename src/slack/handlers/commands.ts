@@ -4,6 +4,7 @@ import { draftTasksFromPrompt } from '../../ai/draft-tasks.js';
 import type { AiRouter } from '../../ai/router.js';
 import type { AppConfig } from '../../config/env.js';
 import type { SqlExecutor } from '../../db/pool.js';
+import { listContacts } from '../../db/repositories/contacts.js';
 import { saveTaskDraft } from '../../db/repositories/drafts.js';
 import { getActiveRoster, setPersonOnLeaveUntil } from '../../db/repositories/people.js';
 import {
@@ -140,11 +141,15 @@ export function registerCommandHandlers(
         });
 
         await sweeper.syncWorkspaceRosterIfStale(new Date());
-        const roster = await getActiveRoster(db);
+        const [roster, contacts] = await Promise.all([
+          getActiveRoster(db),
+          listContacts(db),
+        ]);
         const drafted = await draftTasksFromPrompt({
           ai,
           promptText: rest,
           roster,
+          contacts,
           timeZone: config.TZ,
         });
 
@@ -179,15 +184,8 @@ export function registerCommandHandlers(
       }
 
       if (sub === 'dashboard') {
-        if (!isAuthorizedAdmin(command.user_id, config)) {
-          await respond({
-            response_type: 'ephemeral',
-            text: 'Dashboard links are restricted to the manager and configured fallback admin.',
-          });
-          return;
-        }
-        const url = createSignedDashboardUrl(config, { userId: command.user_id });
-        if (!url) {
+        const base = config.BASE_URL?.replace(/\/+$/, '');
+        if (!base) {
           await respond({
             response_type: 'ephemeral',
             text: '`BASE_URL` is not configured, so a public dashboard URL cannot be generated.',
@@ -196,7 +194,7 @@ export function registerCommandHandlers(
         }
         await respond({
           response_type: 'ephemeral',
-          text: `Here is your 24-hour Pulse Dashboard link (keep private):\n<${url}|Open Pulse Dashboard>`,
+          text: `Open Project Pulse (Sign in with Google for a 30-day session):\n<${base}|Open Pulse Dashboard>`,
         });
         return;
       }

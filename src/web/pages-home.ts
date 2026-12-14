@@ -1,9 +1,10 @@
 import { getTaskDraft, listRecentTaskDrafts } from '../db/repositories/drafts.js';
 import { listPeopleWithLoad, type PersonWithLoad } from '../db/repositories/people.js';
-import type { DraftTaskProposal } from '../types/domain.js';
+import { COMPANIES, TASK_PRIORITIES, type DraftTaskProposal } from '../types/domain.js';
 import { renderNotice, type PageCtx, type PageResult } from './layout.js';
 import {
   avatar,
+  companyBadge,
   daysBetween,
   escapeHtml,
   icon,
@@ -23,19 +24,41 @@ function firstNames(people: PersonWithLoad[]): [string, string] {
 function ownerOptions(people: PersonWithLoad[], selectedId: string | null): string {
   const opts = people
     .map((p) => {
-      const leave = p.onLeaveUntil ? ` · on leave until ${p.onLeaveUntil}` : '';
+      const cos = p.companies?.length ? ` (${p.companies.join('/')})` : '';
+      const leave = p.onLeaveUntil ? ` · leave until ${p.onLeaveUntil}` : '';
       return `<option value="${escapeHtml(p.slackUserId)}"${
         p.slackUserId === selectedId ? ' selected' : ''
-      }>${escapeHtml(p.displayName)} · ${p.openTaskCount} open${escapeHtml(leave)}</option>`;
+      }>${escapeHtml(p.displayName)}${escapeHtml(cos)} · ${p.openTaskCount} open${escapeHtml(leave)}</option>`;
     })
     .join('');
   return `<option value=""${selectedId ? '' : ' selected'}>Choose a person…</option>${opts}`;
+}
+
+function companyOptions(selected: string | null | undefined, autoLabel = 'No company / Unassigned'): string {
+  const opts = COMPANIES.map(
+    (c) => `<option value="${escapeHtml(c)}"${selected === c ? ' selected' : ''}>${escapeHtml(c)}</option>`,
+  ).join('');
+  return `<option value=""${!selected ? ' selected' : ''}>${escapeHtml(autoLabel)}</option>${opts}`;
+}
+
+function priorityOptions(selected: string | null | undefined): string {
+  return TASK_PRIORITIES.map(
+    (p) =>
+      `<option value="${p}"${(selected ?? 'normal') === p ? ' selected' : ''}>${
+        p.charAt(0).toUpperCase() + p.slice(1)
+      }</option>`,
+  ).join('');
 }
 
 interface RowView {
   title: string;
   ownerId: string | null;
   dueDate: string | null;
+  company: string | null;
+  priority: string;
+  description: string;
+  subtasksText: string;
+  wasElaborated: boolean;
   doneWhen: string;
   hints: { title?: string; owner?: string; due?: string; done?: string; unsure?: boolean };
 }
@@ -46,20 +69,33 @@ function planRow(index: number | string, row: RowView, people: PersonWithLoad[],
   return `
       <li class="plan-row" data-row>
         <div class="plan-fields">
-          <label class="f title-f"><span>Task</span>
-            <input type="text" name="title_${index}" value="${escapeHtml(row.title)}" maxlength="200" placeholder="Start with a verb, e.g. Finish the vendor review" autocomplete="off">
-            ${hint(row.hints.title)}${row.hints.unsure ? hint('The AI was not sure about this one. Check it before you approve.') : ''}
+          <label class="f title-f"><span>Task ${row.wasElaborated ? '<span class="pill pill-blue" style="margin-left:6px">AI Elaborated</span>' : ''}</span>
+            <input type="text" name="title_${index}" value="${escapeHtml(row.title)}" maxlength="200" placeholder="Start with a verb, e.g. Research 30 sponsorship leads" autocomplete="off">
+            ${hint(row.hints.title)}${row.hints.unsure ? hint('Check details before approving.') : ''}
           </label>
-          <label class="f owner-f"><span>Owner</span>
+          <label class="f col-3"><span>Owner</span>
             <select name="owner_${index}">${ownerOptions(people, row.ownerId)}</select>
             ${hint(row.hints.owner)}
           </label>
-          <label class="f due-f"><span>Due</span>
+          <label class="f col-3"><span>Company</span>
+            <select name="company_${index}">${companyOptions(row.company)}</select>
+          </label>
+          <label class="f col-2"><span>Priority</span>
+            <select name="priority_${index}">${priorityOptions(row.priority)}</select>
+          </label>
+          <label class="f col-2"><span>Due</span>
             <input type="date" name="due_${index}" value="${escapeHtml(row.dueDate ?? '')}" min="${escapeHtml(todayIso)}">
             ${hint(row.hints.due)}
           </label>
-          <label class="f wide"><span>Done when</span>
-            <textarea name="done_${index}" rows="2" maxlength="1000" placeholder="What can the owner attach to prove it is finished: a link, a file or a screenshot?">${escapeHtml(row.doneWhen)}</textarea>
+          <label class="f col-2"><span>&nbsp;</span><span class="hint">Skips Fri/Sat nudges</span></label>
+          <label class="f wide"><span>Brief / Scope</span>
+            <textarea name="desc_${index}" rows="2" maxlength="2000" placeholder="Detailed context or target scope for the assignee…">${escapeHtml(row.description)}</textarea>
+          </label>
+          <label class="f wide"><span>Subtasks checklist (one per line)</span>
+            <textarea name="subtasks_${index}" rows="2" maxlength="2000" placeholder="Step 1&#10;Step 2">${escapeHtml(row.subtasksText)}</textarea>
+          </label>
+          <label class="f wide"><span>Done when (verifiable proof)</span>
+            <textarea name="done_${index}" rows="2" maxlength="1000" placeholder="What link, spreadsheet, file, or screenshot proves this is finished?">${escapeHtml(row.doneWhen)}</textarea>
             ${hint(row.hints.done)}
           </label>
         </div>
@@ -68,7 +104,7 @@ function planRow(index: number | string, row: RowView, people: PersonWithLoad[],
       </li>`;
 }
 
-function rowFromProposal(t: DraftTaskProposal, todayIso: string, validated: boolean): RowView {
+function rowFromProposal(t: DraftTaskProposal, validated: boolean): RowView {
   const hints: RowView['hints'] = {};
   if (validated) {
     if (!t.title.trim()) hints.title = 'A task needs a title';
@@ -80,11 +116,15 @@ function rowFromProposal(t: DraftTaskProposal, todayIso: string, validated: bool
     if (!t.dueDate && t.dateNote) hints.due = t.dateNote;
     if (t.confidence < 0.6) hints.unsure = true;
   }
-  void todayIso;
   return {
     title: t.title,
     ownerId: t.resolvedOwnerId,
     dueDate: t.dueDate,
+    company: t.company ?? null,
+    priority: t.priority ?? 'normal',
+    description: t.description ?? '',
+    subtasksText: (t.subtasks ?? []).join('\n'),
+    wasElaborated: Boolean(t.wasElaborated),
     doneWhen: t.doneWhen,
     hints,
   };
@@ -97,10 +137,21 @@ function renderPlanReview(
   validated: boolean,
 ): string {
   const { basePath, todayIso, config } = ctx;
-  const rows = draft.tasks.map((t, i) => planRow(i, rowFromProposal(t, todayIso, validated), people, todayIso));
+  const rows = draft.tasks.map((t, i) => planRow(i, rowFromProposal(t, validated), people, todayIso));
   const blank = planRow(
     '__i__',
-    { title: '', ownerId: null, dueDate: null, doneWhen: '', hints: {} },
+    {
+      title: '',
+      ownerId: null,
+      dueDate: null,
+      company: null,
+      priority: 'normal',
+      description: '',
+      subtasksText: '',
+      wasElaborated: false,
+      doneWhen: '',
+      hints: {},
+    },
     people,
     todayIso,
   );
@@ -113,19 +164,21 @@ function renderPlanReview(
       <input type="hidden" name="count" value="${n}">
       <div class="plan-head">
         <div>
-          <h2>Review the plan</h2>
-          <p class="muted" style="margin:4px 0 0">${n} ${n === 1 ? 'task' : 'tasks'} drafted from your request. Change anything, remove what you do not want, then approve.</p>
+          <h2>Review &amp; approve the plan</h2>
+          <p class="muted" style="margin:4px 0 0">${n} ${n === 1 ? 'task' : 'tasks'} drafted and elaborated from your request. Edit anything below before assigning.</p>
         </div>
       </div>
       <details style="margin-top:10px"><summary>Your request</summary><div class="request-box">${escapeHtml(draft.prompt)}</div></details>
       <ol class="plan-list" data-plan-list>${rows.join('')}</ol>
       <template id="plan-row-tpl">${blank}</template>
-      <div style="margin-top:14px"><button type="button" class="btn secondary small" data-add-row>${icon('plus', 15)}<span>Add a task</span></button></div>
+      <div style="margin-top:14px"><button type="button" class="btn secondary small" data-add-row>${icon('plus', 15)}<span>Add another task</span></button></div>
       <div class="plan-actions">
         <p class="hint" style="margin:0;max-width:520px">${
           config.DRY_RUN
-            ? 'Approving adds the tasks to the Slack List. Pulse is in dry run, so owners are not messaged yet.'
-            : 'Approving adds the tasks to the Slack List and tells each owner in Slack.'
+            ? 'Approving adds tasks to the Slack List. Dry run is on, so Slack DMs are logged only.'
+            : config.TEST_ONLY_USER_ID
+              ? 'Self-test mode is on: tasks are created in Slack List, DMs only go to your test user.'
+              : 'Approving adds tasks to the Slack List and notifies each owner in Slack.'
         }</p>
         <div class="group">
           <button class="btn secondary" type="submit" formaction="${basePath}/plan/discard" formnovalidate>Start over</button>
@@ -139,26 +192,33 @@ function renderPlanReview(
 function renderComposer(ctx: PageCtx, people: PersonWithLoad[]): string {
   const { basePath } = ctx;
   const [a, b] = firstNames(people);
-  const ex1 = `${a} to finish the vendor review by Thursday, and ${b} to prepare the board deck for the 5th.`;
-  const ex2 = `Everyone on the team sends me their weekly update by Sunday noon.`;
+  const ex1 = `${a} to find sponsorship contacts for FCB Academy UAE by Thursday, and ${b} to finalize the Esquire deck by Sunday.`;
+  const ex2 = `Fracture launch audit: check all partner links and prepare Q1 checklist by next Tuesday.`;
   return `
   <section class="card composer" id="compose">
     <form method="post" action="${basePath}/plan/draft" data-busy>
       <div class="composer-top">
-        <h2>What needs to get done?</h2>
-        <p>Type it or say it out loud. Pulse turns it into tasks with owners, due dates and a clear definition of done. Nothing is sent until you approve it.</p>
+        <div>
+          <h2>Delegate work</h2>
+          <p>Give a one-liner or full brief. Pulse automatically elaborates short requests into concrete deliverables, matches owners &amp; companies, and waits for your approval.</p>
+        </div>
+        <button type="button" class="btn secondary small" data-open-voice>${icon('mic', 15)}<span>Talk to Voice Agent</span></button>
       </div>
       <textarea name="prompt" data-prompt maxlength="4000" rows="3" aria-label="Describe the tasks to assign" placeholder="For example: ${escapeHtml(ex1)}"></textarea>
+      <div class="composer-opts">
+        <select name="defaultCompany" aria-label="Default company">${companyOptions(null, 'Company: Auto-detect')}</select>
+        <select name="defaultPriority" aria-label="Default priority">${priorityOptions('normal')}</select>
+      </div>
       <div class="examples" aria-label="Examples">
-        <button type="button" class="example" data-example="${escapeHtml(ex1)}">Try: ${escapeHtml(a)} and ${escapeHtml(b)}</button>
-        <button type="button" class="example" data-example="${escapeHtml(ex2)}">Try: weekly update</button>
+        <button type="button" class="example" data-example="${escapeHtml(ex1)}">Try: FCB Academy + Esquire</button>
+        <button type="button" class="example" data-example="${escapeHtml(ex2)}">Try: Fracture audit</button>
       </div>
       <div class="composer-bar">
         <div class="left" data-recorder data-state="idle" data-base="${escapeHtml(basePath)}">
-          <button type="button" class="rec-btn" data-rec-btn aria-pressed="false">${icon('mic', 17)}<span data-rec-label>Record</span></button>
-          <span class="rec-status" data-rec-status aria-live="polite">Recordings are sent to your AI provider to be typed out. They are not kept.</span>
+          <button type="button" class="rec-btn" data-rec-btn aria-pressed="false">${icon('mic', 16)}<span data-rec-label>Dictate</span></button>
+          <span class="rec-status" data-rec-status aria-live="polite">Speak a request to transcribe into the box, or use Voice Agent for two-way conversation.</span>
         </div>
-        <button class="btn big" type="submit" data-draft-submit>Draft the plan ${icon('arrow', 16)}</button>
+        <button class="btn big" type="submit" data-draft-submit>Elaborate &amp; draft ${icon('arrow', 16)}</button>
       </div>
     </form>
   </section>`;
@@ -196,11 +256,21 @@ export async function renderHome(ctx: PageCtx): Promise<PageResult> {
 
   const stats = `
   <div class="stats">
-    ${stat('Open tasks', openTasks.length, 'across the team', `${basePath}?tab=board`)}
-    ${stat('Overdue', overdue.length, overdue.length ? 'past their due date' : 'nothing late', `${basePath}?tab=board&filter=overdue`, true)}
-    ${stat('Waiting on you', reviewQueue.length, reviewQueue.length ? 'proofs to review' : 'nothing to review', `${basePath}?tab=review`, true)}
+    ${stat('Open tasks', openTasks.length, 'across all 3 companies', `${basePath}?tab=board`)}
+    ${stat('Overdue', overdue.length, overdue.length ? 'past due date' : 'on track', `${basePath}?tab=board&filter=overdue`, true)}
+    ${stat('Waiting on you', reviewQueue.length, reviewQueue.length ? 'proofs to review' : 'none waiting', `${basePath}?tab=review`, true)}
     ${stat('Blocked', blocked.length, blocked.length ? 'being checked on' : 'none stuck', `${basePath}?tab=board&filter=blocked`)}
   </div>`;
+
+  const companyCards = COMPANIES.map((co) => {
+    const coTasks = openTasks.filter((t) => t.company === co);
+    const coOverdue = coTasks.filter((t) => t.dueDate && t.dueDate < todayIso).length;
+    return `<a class="stat" href="${basePath}?tab=calendar&company=${encodeURIComponent(co)}">
+      <span class="label">${companyBadge(co)}</span>
+      <span class="value">${coTasks.length}</span>
+      <span class="sub">${coOverdue > 0 ? `<span class="tone-overdue">${coOverdue} overdue</span>` : 'on schedule'} · View calendar</span>
+    </a>`;
+  }).join('');
 
   const attention: string[] = [];
   for (const item of reviewQueue.slice(0, 3)) {
@@ -214,14 +284,14 @@ export async function renderHome(ctx: PageCtx): Promise<PageResult> {
     const owner = t.ownerSlackId ? peopleById.get(t.ownerSlackId) : null;
     const days = daysBetween(t.dueDate ?? todayIso, todayIso);
     attention.push(`<li>
-      <div class="main"><span class="title">${escapeHtml(t.title)}</span>
-        <span class="who small muted">${avatar(owner?.displayName ?? '?', t.ownerSlackId ?? '')}${escapeHtml(owner?.displayName ?? 'Unassigned')}</span></div>
-      <div class="meta tone-overdue">${days} day${days === 1 ? '' : 's'} late</div>
+      <div class="main"><span class="title"><a href="#" data-open-task="${escapeHtml(t.slackItemId)}">${escapeHtml(t.title)}</a></span>
+        <span class="who small muted">${companyBadge(t.company)} ${avatar(owner?.displayName ?? '?', t.ownerSlackId ?? '')}${escapeHtml(owner?.displayName ?? 'Unassigned')}</span></div>
+      <div class="meta tone-overdue">${days}d late</div>
     </li>`);
   }
   const attentionHtml = attention.length
     ? `<ul class="rows">${attention.join('')}</ul>`
-    : `<div class="empty">${icon('check', 26)}<strong>All clear</strong><span>Nothing is overdue and no proof is waiting on you.</span></div>`;
+    : `<div class="empty">${icon('check', 26)}<strong>All clear</strong><span>Nothing is overdue and no proof is waiting.</span></div>`;
 
   const recentHtml = recent.length
     ? `<ul class="rows">${recent
@@ -229,7 +299,7 @@ export async function renderHome(ctx: PageCtx): Promise<PageResult> {
           const snippet = d.prompt.replace(/\s+/g, ' ').slice(0, 90);
           const status = d.consumedAt
             ? '<span class="pill pill-green">Assigned</span>'
-            : `<a class="pill pill-amber" href="${basePath}?tab=home&draft=${encodeURIComponent(d.id)}#compose">Waiting for you</a>`;
+            : `<a class="pill pill-amber" href="${basePath}?tab=home&draft=${encodeURIComponent(d.id)}#compose">Review draft</a>`;
           return `<li>
             <div class="main"><span class="title">${escapeHtml(snippet)}</span>
               <span class="muted small">${d.taskCount} ${d.taskCount === 1 ? 'task' : 'tasks'} · ${escapeHtml(timeAgo(d.consumedAt ?? d.createdAt, now))}</span></div>
@@ -237,21 +307,22 @@ export async function renderHome(ctx: PageCtx): Promise<PageResult> {
           </li>`;
         })
         .join('')}</ul>`
-    : `<div class="empty"><strong>No plans yet</strong><span>Describe some work above and it will show up here.</span></div>`;
+    : `<div class="empty"><strong>No plans yet</strong><span>Delegate work above and it will show up here.</span></div>`;
 
   const body = `
   ${notice}
   ${compose}
   ${stats}
+  <div class="stats">${companyCards}</div>
   <div class="cols">
     <section class="card"><div class="card-head"><h2>Needs your attention</h2></div>${attentionHtml}</section>
-    <section class="card"><div class="card-head"><h2>Recent plans</h2></div>${recentHtml}</section>
+    <section class="card"><div class="card-head"><h2>Recent delegations</h2></div>${recentHtml}</section>
   </div>`;
 
   return {
     title: 'Overview',
     subtitle: `${longDate(todayIso)} · ${openTasks.length} open · ${overdue.length} overdue`,
+    actions: `<a class="btn secondary" href="${basePath}?tab=calendar">${icon('calendar', 16)}<span>Open Calendar</span></a>`,
     body,
   };
 }
-

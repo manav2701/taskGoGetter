@@ -6,10 +6,12 @@ import { listOpenTasks } from '../db/repositories/tasks.js';
 import { listAuditVerdicts } from '../db/repositories/verdicts.js';
 import { getLocalParts } from '../engine/dates.js';
 import type { SocketHealthState } from '../slack/app.js';
+import type { SessionUser } from '../types/domain.js';
 import { renderShell, type DashboardTab, type PageCtx, type PageResult } from './layout.js';
+import { renderCalendar } from './pages-calendar.js';
 import { renderHome } from './pages-home.js';
-import { renderAi, renderAudit, renderHealth, renderPeople } from './pages-system.js';
-import { renderBoard, renderHistory, renderReview } from './pages-work.js';
+import { renderAi, renderAudit, renderConnect, renderHealth, renderPeople } from './pages-system.js';
+import { renderBoard, renderHistory, renderRecurring, renderReview } from './pages-work.js';
 
 export type { DashboardTab } from './layout.js';
 export { escapeHtml } from './theme.js';
@@ -17,11 +19,14 @@ export { safeExternalHref } from './pages-work.js';
 
 export const DASHBOARD_TABS: readonly DashboardTab[] = [
   'home',
+  'calendar',
   'board',
+  'recurring',
   'review',
   'history',
-  'audit',
   'people',
+  'connect',
+  'audit',
   'health',
   'ai',
 ];
@@ -29,7 +34,6 @@ export const DASHBOARD_TABS: readonly DashboardTab[] = [
 export function escapeCsvCell(value: string | number | boolean | null | undefined): string {
   if (value === null || value === undefined) return '';
   let str = String(value);
-  // Mitigate spreadsheet formula injection when exported to Excel/Sheets
   if (/^[=+\-@\t\r]/.test(str)) {
     str = `'${str}`;
   }
@@ -102,11 +106,14 @@ export async function renderAuditCsv(db: SqlExecutor): Promise<string> {
 
 const PAGES: Record<DashboardTab, (ctx: PageCtx) => Promise<PageResult>> = {
   home: renderHome,
+  calendar: renderCalendar,
   board: renderBoard,
+  recurring: renderRecurring,
   review: renderReview,
   history: renderHistory,
-  audit: renderAudit,
   people: renderPeople,
+  connect: renderConnect,
+  audit: renderAudit,
   health: renderHealth,
   ai: renderAi,
 };
@@ -114,20 +121,18 @@ const PAGES: Record<DashboardTab, (ctx: PageCtx) => Promise<PageResult>> = {
 export async function renderDashboardHtml(deps: {
   config: AppConfig;
   db: SqlExecutor;
-  token: string;
+  basePath: string;
+  user: SessionUser;
   tab: DashboardTab;
   query: URLSearchParams;
   ai?: AiRouter | undefined;
   socketHealth?: SocketHealthState | undefined;
   now?: Date;
-  /** CSP nonce for the inline script. */
   nonce?: string;
 }): Promise<string> {
   const now = deps.now ?? new Date();
   const todayIso = getLocalParts(now, deps.config.TZ).dateIso;
 
-  // The shell (sidebar counts) and the page's own data are fetched together rather than
-  // one after the other: with the database a long way off, each round trip is the cost.
   const shell = Promise.all([listPendingReviewQueue(deps.db), listOpenTasks(deps.db)]).then(
     ([reviewQueue, openTasks]) => ({ reviewQueue, openTasks }),
   );
@@ -135,7 +140,8 @@ export async function renderDashboardHtml(deps: {
   const ctx: PageCtx = {
     config: deps.config,
     db: deps.db,
-    basePath: `/d/${encodeURIComponent(deps.token)}`,
+    basePath: deps.basePath,
+    user: deps.user,
     now,
     todayIso,
     query: deps.query,
@@ -150,6 +156,7 @@ export async function renderDashboardHtml(deps: {
     tab: deps.tab,
     page,
     reviewCount: shellData.reviewQueue.length,
+    openTasks: shellData.openTasks,
     nonce: deps.nonce ?? '',
   });
 }

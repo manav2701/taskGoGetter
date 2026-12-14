@@ -4,7 +4,7 @@ import {
   resolveOwnerFromRoster,
   validateProposedDueDate,
 } from '../src/ai/draft-tasks.js';
-import type { PersonRecord } from '../src/types/domain.js';
+import type { ContactRecord, PersonRecord } from '../src/types/domain.js';
 import { createFakeAiRouter } from './helpers/fake-ai.js';
 
 const roster: PersonRecord[] = [
@@ -12,20 +12,22 @@ const roster: PersonRecord[] = [
     slackUserId: 'U01SARAH01',
     displayName: 'Sarah',
     realName: 'Sarah Ali',
-    email: 'sarah.a@example.com',
+    email: 'sarah@fcpathway.com',
     tz: 'Asia/Dubai',
     active: true,
     onLeaveUntil: null,
+    companies: ['FCB Academy UAE', 'Fracture'],
     updatedAt: new Date(),
   },
   {
     slackUserId: 'U01OMAR002',
     displayName: 'Omar',
     realName: 'Omar Khan',
-    email: 'omar@example.com',
+    email: 'omar@esquire.com',
     tz: 'Asia/Dubai',
     active: true,
     onLeaveUntil: null,
+    companies: ['Esquire'],
     updatedAt: new Date(),
   },
   {
@@ -50,22 +52,45 @@ const roster: PersonRecord[] = [
   },
 ];
 
-describe('AI task drafting constraints', () => {
-  it('resolves exact names and mentions, and flags ambiguous or missing owners', () => {
-    expect(resolveOwnerFromRoster('Sarah', roster)).toEqual({
+const contacts: ContactRecord[] = [
+  {
+    id: 1,
+    name: 'Sarah Partnerships',
+    email: 'partners@fcpathway.com',
+    phone: '+971 50 111 2222',
+    roleTitle: 'Head of Sponsorships',
+    companies: ['FCB Academy UAE'],
+    slackUserId: 'U01SARAH01',
+    notes: null,
+    active: true,
+    createdAt: new Date(),
+    updatedAt: new Date(),
+  },
+];
+
+describe('AI task drafting, elaboration & company matching', () => {
+  it('resolves exact names, mentions, contacts fallback, and flags ambiguous/missing owners', () => {
+    expect(resolveOwnerFromRoster('Sarah', roster, contacts)).toEqual({
       userId: 'U01SARAH01',
       note: null,
+      inferredCompanies: ['FCB Academy UAE', 'Fracture'],
     });
-    expect(resolveOwnerFromRoster('<@U01OMAR002>', roster)).toEqual({
+    expect(resolveOwnerFromRoster('<@U01OMAR002>', roster, contacts)).toEqual({
       userId: 'U01OMAR002',
       note: null,
+      inferredCompanies: ['Esquire'],
+    });
+    expect(resolveOwnerFromRoster('partners@fcpathway.com', roster, contacts)).toEqual({
+      userId: 'U01SARAH01',
+      note: null,
+      inferredCompanies: ['FCB Academy UAE'],
     });
 
-    const ambiguous = resolveOwnerFromRoster('Ali', roster);
+    const ambiguous = resolveOwnerFromRoster('Ali', roster, contacts);
     expect(ambiguous.userId).toBeNull();
     expect(ambiguous.note).toMatch(/ambiguous/i);
 
-    const unknown = resolveOwnerFromRoster('Ghost', roster);
+    const unknown = resolveOwnerFromRoster('Ghost', roster, contacts);
     expect(unknown.userId).toBeNull();
     expect(unknown.note).toMatch(/no workspace member/i);
   });
@@ -79,25 +104,39 @@ describe('AI task drafting constraints', () => {
     });
   });
 
-  it('constrains Gemini proposals against real roster and calendar', async () => {
-    const { ai, calls: aiCalls } = createFakeAiRouter({
+  it('elaborates brief one-liners, matches companies, and validates dates/owners', async () => {
+    const { ai } = createFakeAiRouter({
       respond: () => ({
-        tokensIn: 200,
-        tokensOut: 80,
-        estimatedCostUsd: 0.00017,
+        tokensIn: 240,
+        tokensOut: 140,
+        estimatedCostUsd: 0.0002,
         data: {
           tasks: [
             {
-              title: 'Finish vendor review',
+              title: 'Research and compile 30 qualified sponsorship leads for FCB Academy UAE',
               owner_hint: 'Sarah',
               due_date: '2026-12-10',
-              done_when: 'Signed PDF uploaded',
-              confidence: 0.92,
+              company: 'FCB Academy',
+              priority: 'high',
+              description: 'Cover UAE sports, automotive, F&B, and retail decision-makers.',
+              subtasks: [
+                'Shortlist 30 target brands',
+                'Find Marketing Director emails & LinkedIn',
+                'Assign sponsorship tier fit',
+              ],
+              was_elaborated: true,
+              done_when: 'Shared Google Sheet with 30 verified sponsorship leads',
+              confidence: 0.94,
             },
             {
-              title: 'Prep board deck',
-              owner_hint: 'Ali', // ambiguous!
-              due_date: '2026-12-01', // in the past relative to 2026-12-07!
+              title: 'Prep Esquire pitch deck',
+              owner_hint: 'Omar',
+              due_date: '2026-12-01', // past relative to 2026-12-07!
+              company: '',
+              priority: 'normal',
+              description: '',
+              subtasks: [],
+              was_elaborated: false,
               done_when: 'Deck link shared',
               confidence: 0.85,
             },
@@ -108,16 +147,23 @@ describe('AI task drafting constraints', () => {
 
     const res = await draftTasksFromPrompt({
       ai,
-      promptText: 'Sarah vendor review Thursday and Ali board deck',
+      promptText: 'Sarah find sponsorship contacts for FCB Academy and Omar prep deck',
       roster,
+      contacts,
       now: new Date('2026-12-07T06:00:00Z'),
       timeZone: 'Asia/Dubai',
     });
 
     expect(res.proposals[0]?.resolvedOwnerId).toBe('U01SARAH01');
+    expect(res.proposals[0]?.company).toBe('FCB Academy UAE');
+    expect(res.proposals[0]?.priority).toBe('high');
+    expect(res.proposals[0]?.wasElaborated).toBe(true);
+    expect(res.proposals[0]?.subtasks).toHaveLength(3);
     expect(res.proposals[0]?.dueDate).toBe('2026-12-10');
-    expect(res.proposals[1]?.resolvedOwnerId).toBeNull();
-    expect(res.proposals[1]?.ownerMatchNote).toMatch(/ambiguous/i);
+
+    // Omar belongs exclusively to Esquire, so company infers automatically!
+    expect(res.proposals[1]?.resolvedOwnerId).toBe('U01OMAR002');
+    expect(res.proposals[1]?.company).toBe('Esquire');
     expect(res.proposals[1]?.dueDate).toBeNull();
     expect(res.proposals[1]?.dateNote).toMatch(/past/i);
   });

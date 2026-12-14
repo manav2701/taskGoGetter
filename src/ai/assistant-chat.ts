@@ -1,0 +1,117 @@
+import { z } from 'zod';
+import { getLocalParts } from '../engine/dates.js';
+import { executePulseTool, PULSE_TOOLS, type PulseToolContext } from '../tools/pulse-tools.js';
+
+const AssistantTurnSchema = z.object({
+  mode: z.enum(['call_tool', 'reply']),
+  tool_name: z.string().optional().default(''),
+  tool_args_json: z.string().optional().default('{}'),
+  reply: z.string().optional().default(''),
+});
+
+const FinalReplySchema = z.object({
+  reply: z.string().min(1),
+});
+
+/**
+ * Provider-agnostic conversational assistant for Slack DMs/@mentions and the web chat fallback
+ * when Gemini Live voice is not active. Runs up to 3 tool steps using the shared Pulse tool
+ * registry and summarizes clearly.
+ */
+export async function runPulseAssistantTurn(input: {
+  ctx: PulseToolContext;
+  message: string;
+  channelLabel: 'web' | 'slack';
+}): Promise<{
+  reply: string;
+  toolsUsed: Array<{ name: string; ok: boolean; summary: string }>;
+}> {
+  const { ctx, message, channelLabel } = input;
+  if (!ctx.ai?.configured) {
+    return {
+      reply: 'No AI provider key is configured yet. Set GEMINI_API_KEY or OPENROUTER_API_KEY.',
+      toolsUsed: [],
+    };
+  }
+
+  const todayIso = getLocalParts(new Date(), ctx.config.TZ).dateIso;
+  const toolCatalog = PULSE_TOOLS.map(
+    (t) => `- ${t.name}: ${t.description} Schema: ${JSON.stringify(t.inputSchema)}`,
+  ).join('\n');
+
+  const systemInstruction = [
+    `You are Pulse, the task accountability assistant for AH Holdings across FCB Academy UAE, Esquire, and Fracture.`,
+    `Today in ${ctx.config.TZ} is ${todayIso}. Surface: ${channelLabel}.`,
+    `Caller: ${ctx.actorName ?? ctx.actorEmail ?? ctx.actorSlackId ?? 'Team member'}.`,
+    `Use tools whenever the user asks to inspect, create, elaborate, update, remind, or submit proof for tasks.`,
+    `When calling a tool, set mode="call_tool", tool_name to the exact tool name, and tool_args_json to a valid JSON object string.`,
+    `When you have the answer ready, set mode="reply" and give a crisp, plain-text (or Slack mrkdwn if surface=slack) answer.`,
+    ``,
+    `Available tools:`,
+    toolCatalog,
+  ].join('\n');
+
+  const toolsUsed: Array<{ name: string; ok: boolean; summary: string }> = [];
+  const observations: string[] = [];
+
+  for (let step = 0; step < 3; step += 1) {
+    const prompt =
+      observations.length === 0
+        ? `User message: ${message}`
+        : `User message: ${message}\n\nTool results so far:\n${observations.join('\n\n')}\n\nEither call another tool if needed or set mode="reply" with the final answer.`;
+
+    const turn = await ctx.ai.run('text', {
+      schemaName: 'pulse_assistant_turn',
+      schema: AssistantTurnSchema,
+      systemInstruction,
+      prompt,
+      maxOutputTokens: 900,
+      temperature: 0.15,
+    });
+
+    if (turn.data.mode === 'reply' || !turn.data.tool_name) {
+      return {
+        reply: turn.data.reply.trim() || 'Done.',
+        toolsUsed,
+      };
+    }
+
+    let parsedArgs: Record<string, unknown> = {};
+    try {
+      const raw = JSON.parse(turn.data.tool_args_json || '{}');
+      if (raw && typeof raw === 'object' && !Array.isArray(raw)) {
+        parsedArgs = raw as Record<string, unknown>;
+      }
+    } catch {
+      parsedArgs = {};
+    }
+
+    try {
+      const result = await executePulseTool(ctx, turn.data.tool_name, parsedArgs);
+      toolsUsed.push({ name: turn.data.tool_name, ok: true, summary: result.prose });
+      observations.push(
+        `Tool ${turn.data.tool_name} succeeded:\nSummary: ${result.prose}\nData: ${JSON.stringify(
+          result.data,
+        ).slice(0, 6000)}`,
+      );
+    } catch (error) {
+      const errMsg = error instanceof Error ? error.message : String(error);
+      toolsUsed.push({ name: turn.data.tool_name, ok: false, summary: errMsg });
+      observations.push(`Tool ${turn.data.tool_name} failed: ${errMsg}`);
+    }
+  }
+
+  const finalTurn = await ctx.ai.run('text', {
+    schemaName: 'pulse_assistant_final',
+    schema: FinalReplySchema,
+    systemInstruction: `Summarize concisely for ${channelLabel} based strictly on the tool results.`,
+    prompt: `User message: ${message}\n\nTool results:\n${observations.join('\n\n')}`,
+    maxOutputTokens: 600,
+    temperature: 0.1,
+  });
+
+  return {
+    reply: finalTurn.data.reply.trim(),
+    toolsUsed,
+  };
+}

@@ -1,45 +1,74 @@
+import crypto from 'node:crypto';
 import type { SqlExecutor } from '../db/pool.js';
+import { normalizeCompanyName } from '../db/repositories/contacts.js';
 import { getTaskDraft, markTaskDraftConsumed } from '../db/repositories/drafts.js';
 import { upsertTasks } from '../db/repositories/tasks.js';
 import { recordAppEvent } from '../db/repositories/telemetry.js';
 import { isValidIsoDate } from '../engine/dates.js';
 import type { PulseSlackClient } from '../slack/client.js';
 import type { SlackListRepo } from '../slack/list-repo.js';
-import type { DraftTaskProposal } from '../types/domain.js';
-
-/**
- * Turning an approved plan into real work. The dashboard and the /pulse assign modal
- * both end here, so a task assigned from either place is created, recorded and
- * announced the same way.
- */
+import {
+  TASK_PRIORITIES,
+  type DraftTaskProposal,
+  type TaskPriority,
+  type TaskSubtask,
+} from '../types/domain.js';
 
 export interface PlanRowInput {
   title: string;
   ownerSlackId: string;
   dueDate: string;
   doneWhen: string;
-  /** The manager removed this row from the plan. */
+  company?: string | null;
+  priority?: TaskPriority;
+  description?: string;
+  subtasks?: string[];
   skipped?: boolean;
 }
 
+export interface ValidatedPlanRow {
+  title: string;
+  ownerSlackId: string;
+  dueDate: string;
+  doneWhen: string;
+  company: string | null;
+  priority: TaskPriority;
+  description: string | null;
+  subtasks: TaskSubtask[];
+}
+
 export interface ValidatedPlan {
-  /** Rows that will be created. */
-  rows: Array<{ title: string; ownerSlackId: string; dueDate: string; doneWhen: string }>;
-  /**
-   * Every row, skipped ones removed, written back in draft form with a note on whatever
-   * is wrong, so a failed approval can show the plan again with the problems marked.
-   */
+  rows: ValidatedPlanRow[];
   proposals: DraftTaskProposal[];
   hasErrors: boolean;
 }
 
 export const MAX_PLAN_ROWS = 20;
 
+function normalizePriority(raw: string | undefined): TaskPriority {
+  if (raw && (TASK_PRIORITIES as readonly string[]).includes(raw)) {
+    return raw as TaskPriority;
+  }
+  return 'normal';
+}
+
+export function buildSubtasksFromStrings(items: string[] | undefined): TaskSubtask[] {
+  return (items ?? [])
+    .map((s) => s.trim())
+    .filter(Boolean)
+    .slice(0, 10)
+    .map((title) => ({
+      id: crypto.randomUUID().slice(0, 8),
+      title: title.slice(0, 200),
+      done: false,
+    }));
+}
+
 export function validatePlanRows(
   input: PlanRowInput[],
   context: { todayIso: string; activeOwnerIds: Set<string> },
 ): ValidatedPlan {
-  const rows: ValidatedPlan['rows'] = [];
+  const rows: ValidatedPlanRow[] = [];
   const proposals: DraftTaskProposal[] = [];
   let hasErrors = false;
 
@@ -50,10 +79,16 @@ export function validatePlanRows(
     const doneWhen = raw.doneWhen.trim().slice(0, 1000);
     const owner = raw.ownerSlackId.trim();
     const due = raw.dueDate.trim();
+    const company = normalizeCompanyName(raw.company);
+    const priority = normalizePriority(raw.priority);
+    const description = raw.description?.trim().slice(0, 2000) || null;
+    const subtaskTitles = (raw.subtasks ?? []).map((s) => s.trim()).filter(Boolean);
 
     let ownerNote: string | null = null;
     if (!owner) ownerNote = 'Choose who this is for';
-    else if (!context.activeOwnerIds.has(owner)) ownerNote = 'That person is not in the active team list';
+    else if (!context.activeOwnerIds.has(owner)) {
+      ownerNote = 'That person is not in the active team list';
+    }
 
     let dateNote: string | null = null;
     if (!due) dateNote = 'Pick a due date';
@@ -62,7 +97,18 @@ export function validatePlanRows(
 
     const rowOk = !ownerNote && !dateNote && Boolean(title) && Boolean(doneWhen);
     if (!rowOk) hasErrors = true;
-    else rows.push({ title, ownerSlackId: owner, dueDate: due, doneWhen });
+    else {
+      rows.push({
+        title,
+        ownerSlackId: owner,
+        dueDate: due,
+        doneWhen,
+        company,
+        priority,
+        description,
+        subtasks: buildSubtasksFromStrings(subtaskTitles),
+      });
+    }
 
     proposals.push({
       title,
@@ -72,6 +118,10 @@ export function validatePlanRows(
       dueDate: due && isValidIsoDate(due) ? due : null,
       dateNote,
       doneWhen,
+      company,
+      priority,
+      description: description ?? '',
+      subtasks: subtaskTitles,
       confidence: 1,
     });
   }
@@ -84,61 +134,57 @@ export interface CreatedTask {
   title: string;
   ownerSlackId: string;
   dueDate: string;
+  company: string | null;
+  priority: TaskPriority;
 }
 
 export interface AssignResult {
-  /** Another request already approved this plan; nothing was created now. */
   alreadyAssigned: boolean;
   created: CreatedTask[];
   failed: Array<{ title: string; error: string }>;
   ownersNotified: number;
 }
 
-/**
- * Claim first, create second, the same order the reminder sweep uses: if the process
- * dies half way, some tasks may be missing but none can be created twice, and a double
- * click or a second tab cannot assign the plan a second time.
- */
-export async function assignDraftTasks(deps: {
+export async function createAndNotifyTasks(deps: {
   db: SqlExecutor;
   slack: PulseSlackClient;
   listRepo: SlackListRepo;
-  draftId: string;
-  rows: ValidatedPlan['rows'];
+  listId: string;
+  rows: ValidatedPlanRow[];
   actorId: string;
-  /** Tell each owner what they were given. Off for callers that confirm another way. */
+  contextTag: string;
   notifyOwners?: boolean;
-}): Promise<AssignResult> {
-  const { db, slack, listRepo, draftId, rows, actorId } = deps;
-
-  const draft = await getTaskDraft(db, draftId);
-  if (!draft) return { alreadyAssigned: true, created: [], failed: [], ownersNotified: 0 };
-
-  const claimed = await markTaskDraftConsumed(db, draftId);
-  if (!claimed) return { alreadyAssigned: true, created: [], failed: [], ownersNotified: 0 };
-
+}): Promise<{ created: CreatedTask[]; failed: Array<{ title: string; error: string }>; ownersNotified: number }> {
+  const { db, slack, listRepo, listId, rows, actorId, contextTag } = deps;
   const created: CreatedTask[] = [];
-  const failed: AssignResult['failed'] = [];
+  const failed: Array<{ title: string; error: string }> = [];
 
   for (const row of rows) {
     try {
-      const itemId = await listRepo.createTaskRow(draft.listId, {
+      const itemId = await listRepo.createTaskRow(listId, {
         title: row.title,
         ownerSlackId: row.ownerSlackId,
         dueDate: row.dueDate,
         doneWhen: row.doneWhen,
         status: 'Not started',
+        company: row.company,
+        priority: row.priority,
       });
 
       await upsertTasks(db, [
         {
-          slackListId: draft.listId,
+          slackListId: listId,
           slackItemId: itemId,
           title: row.title,
           ownerSlackId: row.ownerSlackId,
           dueDate: row.dueDate,
           status: 'Not started',
           doneWhen: row.doneWhen,
+          company: row.company,
+          priority: row.priority,
+          description: row.description,
+          subtasks: row.subtasks,
+          tags: row.company ? [row.company] : [],
           proofLink: null,
           proofFileIds: [],
           createdBy: actorId,
@@ -150,6 +196,8 @@ export async function assignDraftTasks(deps: {
         title: row.title,
         ownerSlackId: row.ownerSlackId,
         dueDate: row.dueDate,
+        company: row.company,
+        priority: row.priority,
       });
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error);
@@ -171,17 +219,36 @@ export async function assignDraftTasks(deps: {
       byOwner.set(task.ownerSlackId, list);
     }
 
+    const rowById = new Map<string, ValidatedPlanRow>();
+    created.forEach((c, idx) => {
+      const matching = rows.find((r) => r.title === c.title && r.ownerSlackId === c.ownerSlackId);
+      if (matching) rowById.set(c.slackItemId, matching);
+      void idx;
+    });
+
     for (const [ownerId, tasks] of byOwner) {
-      const lines = tasks.map((t) => `• *${t.title}* — due ${t.dueDate}`).join('\n');
+      const lines = tasks
+        .map((t) => {
+          const co = t.company ? `[${t.company}] ` : '';
+          const pri = t.priority !== 'normal' ? ` _(${t.priority.toUpperCase()})_` : '';
+          const r = rowById.get(t.slackItemId);
+          const brief = r?.description ? `\n    _${r.description}_` : '';
+          const steps = r?.subtasks?.length
+            ? `\n    Checklist: ${r.subtasks.map((s) => `• ${s.title}`).join('  ')}`
+            : '';
+          return `• ${co}*${t.title}*${pri} — due ${t.dueDate}${brief}${steps}\n    _Done when:_ ${r?.doneWhen ?? ''}`;
+        })
+        .join('\n');
+
       try {
         await slack.postMessage({
           kind: 'dm',
           userId: ownerId,
           text:
-            `<@${actorId}> gave you ${tasks.length === 1 ? 'a new task' : `${tasks.length} new tasks`}:\n` +
-            `${lines}\n` +
-            `It's in the Project Pulse list, with what "done" looks like. When it's finished, mark it done there and attach a link, file or screenshot as proof.`,
-          contextLabel: `assigned:${draftId}`,
+            `<@${actorId}> assigned you ${tasks.length === 1 ? 'a new task' : `${tasks.length} new tasks`}:\n` +
+            `${lines}\n\n` +
+            `When finished, click *Mark done* on reminders or attach a link/file/screenshot in the Pulse dashboard.`,
+          contextLabel: contextTag,
         });
         ownersNotified += 1;
       } catch (error) {
@@ -196,5 +263,64 @@ export async function assignDraftTasks(deps: {
     }
   }
 
-  return { alreadyAssigned: false, created, failed, ownersNotified };
+  return { created, failed, ownersNotified };
+}
+
+export async function assignDraftTasks(deps: {
+  db: SqlExecutor;
+  slack: PulseSlackClient;
+  listRepo: SlackListRepo;
+  draftId: string;
+  rows: Array<
+    Pick<PlanRowInput, 'title' | 'ownerSlackId' | 'dueDate' | 'doneWhen' | 'company' | 'priority'> & {
+      description?: string | null;
+      subtasks?: TaskSubtask[] | string[];
+    }
+  >;
+  actorId: string;
+  notifyOwners?: boolean;
+}): Promise<AssignResult> {
+  const { db, slack, listRepo, draftId, rows, actorId } = deps;
+
+  const draft = await getTaskDraft(db, draftId);
+  if (!draft) return { alreadyAssigned: true, created: [], failed: [], ownersNotified: 0 };
+
+  const claimed = await markTaskDraftConsumed(db, draftId);
+  if (!claimed) return { alreadyAssigned: true, created: [], failed: [], ownersNotified: 0 };
+
+  const draftTasks = draft.tasks ?? [];
+  const normalizedRows: ValidatedPlanRow[] = rows.map((r, idx) => {
+    const proposal = draftTasks[idx];
+    const rawSub = r.subtasks ?? proposal?.subtasks;
+    const subtasks: TaskSubtask[] = Array.isArray(rawSub)
+      ? rawSub.map((s, sIdx) =>
+          typeof s === 'string'
+            ? { id: `st_${sIdx + 1}`, title: s, done: false }
+            : s,
+        )
+      : [];
+    return {
+      title: r.title,
+      ownerSlackId: r.ownerSlackId,
+      dueDate: r.dueDate,
+      doneWhen: r.doneWhen,
+      company: normalizeCompanyName(r.company ?? proposal?.company ?? null),
+      priority: normalizePriority(r.priority ?? proposal?.priority),
+      description: r.description ?? proposal?.description ?? null,
+      subtasks,
+    };
+  });
+
+  const res = await createAndNotifyTasks({
+    db,
+    slack,
+    listRepo,
+    listId: draft.listId,
+    rows: normalizedRows,
+    actorId,
+    contextTag: `assigned:${draftId}`,
+    notifyOwners: deps.notifyOwners,
+  });
+
+  return { alreadyAssigned: false, ...res };
 }

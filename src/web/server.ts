@@ -1,6 +1,7 @@
 import crypto from 'node:crypto';
 import http, { type IncomingMessage, type ServerResponse } from 'node:http';
 import zlib from 'node:zlib';
+import { runPulseAssistantTurn } from '../ai/assistant-chat.js';
 import { draftTasksFromPrompt } from '../ai/draft-tasks.js';
 import type { AiRouter } from '../ai/router.js';
 import { looksLikeWav, MAX_AUDIO_BYTES, transcribeAudio } from '../ai/transcribe.js';
@@ -8,31 +9,94 @@ import { PDF_ENGINES, type PdfEngine } from '../ai/types.js';
 import type { AppConfig } from '../config/env.js';
 import type { SqlExecutor } from '../db/pool.js';
 import {
+  bulkImportContacts,
+  deleteContact,
+  listContacts,
+  normalizeCompanyName,
+  upsertContact,
+} from '../db/repositories/contacts.js';
+import {
   discardTaskDraft,
   getTaskDraft,
   saveTaskDraft,
   updateTaskDraftTasks,
 } from '../db/repositories/drafts.js';
-import { getActiveRoster, setPersonOnLeaveUntil } from '../db/repositories/people.js';
+import {
+  createMcpToken,
+  createOAuthCode,
+  revokeMcpToken,
+} from '../db/repositories/oauth.js';
+import {
+  findPersonByEmail,
+  getActiveRoster,
+  setPersonOnLeaveUntil,
+  setPersonProfile,
+} from '../db/repositories/people.js';
+import {
+  createRecurringRule,
+  deleteRecurringRule,
+  setRecurringRuleActive,
+} from '../db/repositories/recurring.js';
 import { saveAiSettings } from '../db/repositories/settings.js';
+import { addTaskComment, getTaskById, updateTaskLocalFields } from '../db/repositories/tasks.js';
 import { getLatestSweepRun, recordAppEvent } from '../db/repositories/telemetry.js';
 import { recordAiUsage } from '../db/repositories/usage.js';
 import { getLocalParts, isValidIsoDate } from '../engine/dates.js';
+import { handleMcpOAuthRoutes } from '../mcp/oauth.js';
+import { handleMcpHttp } from '../mcp/server.js';
 import {
   assignDraftTasks,
+  buildSubtasksFromStrings,
+  createAndNotifyTasks,
   MAX_PLAN_ROWS,
   validatePlanRows,
   type PlanRowInput,
 } from '../plan/assign.js';
+import { extractFileExtension } from '../proof/downloader.js';
+import type { ProofPipeline, WebUploadedProofFile } from '../proof/pipeline.js';
 import { approveSubmittedProof, sendBackSubmittedProof } from '../proof/review-actions.js';
 import type { SocketHealthState } from '../slack/app.js';
+import { buildNudgeDmBlocks } from '../slack/blocks.js';
 import type { PulseSlackClient } from '../slack/client.js';
 import type { SlackListRepo } from '../slack/list-repo.js';
-import type { DraftTaskProposal } from '../types/domain.js';
-import { accessCodeMatches, signDashboardToken, verifyDashboardToken } from './auth.js';
-import { DASHBOARD_TABS, renderAuditCsv, renderDashboardHtml, type DashboardTab } from './dashboard.js';
+import {
+  COMPANIES,
+  TASK_PRIORITIES,
+  TASK_STATUSES,
+  type DraftTaskProposal,
+  type RecurringCadence,
+  type SessionUser,
+  type TaskPriority,
+  type TaskStatus,
+} from '../types/domain.js';
+import { attachVoiceWebSocketServer } from '../voice/live-proxy.js';
+import {
+  buildGoogleAuthorizeUrl,
+  exchangeGoogleCode,
+  getPublicBaseUrl,
+  isEmailAllowed,
+  isSecureRequest,
+  OAUTH_STATE_COOKIE_NAME,
+  parseCookies,
+  serializeCookie,
+  SESSION_COOKIE_NAME,
+  sha256Base64Url,
+  signOAuthStateCookie,
+  signSessionCookie,
+  verifyDashboardToken,
+  verifyOAuthStateCookie,
+  verifySessionCookie,
+} from './auth.js';
+import {
+  DASHBOARD_TABS,
+  renderAuditCsv,
+  renderDashboardHtml,
+  type DashboardTab,
+} from './dashboard.js';
 import { renderLinkProblemPage, renderLoginPage } from './login.js';
+import { renderTaskDetailHtml } from './pages-work.js';
 import { RateLimiter } from './rate-limit.js';
+import { WORKLET_JS } from './theme.js';
 
 const VALID_TABS = new Set<DashboardTab>(DASHBOARD_TABS);
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
@@ -44,7 +108,6 @@ function sendSecurityHeaders(res: ServerResponse): void {
   res.setHeader('X-Content-Type-Options', 'nosniff');
   res.setHeader('X-Frame-Options', 'DENY');
   res.setHeader('Referrer-Policy', 'no-referrer');
-  // The microphone is the only powerful feature the dashboard asks for, and only for itself.
   res.setHeader('Permissions-Policy', 'microphone=(self), camera=(), geolocation=()');
 }
 
@@ -60,10 +123,11 @@ function sendHtml(
     'Content-Security-Policy',
     [
       "default-src 'none'",
-      `script-src ${nonce ? `'nonce-${nonce}'` : "'none'"}`,
+      `script-src 'self' ${nonce ? `'nonce-${nonce}'` : "'none'"}`,
       "style-src 'unsafe-inline'",
-      "img-src data:",
-      "connect-src 'self'",
+      "img-src data: https:",
+      "connect-src 'self' ws: wss:",
+      "worker-src 'self'",
       "form-action 'self'",
       "base-uri 'none'",
       "frame-ancestors 'none'",
@@ -95,6 +159,14 @@ function redirect(res: ServerResponse, location: string): void {
   res.end();
 }
 
+function safeBackPath(raw: string | null | undefined, fallback: string): string {
+  const s = (raw ?? '').trim();
+  if (s.startsWith('/app') || s.startsWith('/d/')) {
+    if (!s.startsWith('//')) return s;
+  }
+  return fallback;
+}
+
 async function readBody(req: IncomingMessage, maxBytes: number): Promise<Buffer> {
   const declared = Number(req.headers?.['content-length']);
   if (Number.isFinite(declared) && declared > maxBytes) throw new PayloadTooLargeError();
@@ -110,23 +182,22 @@ async function readBody(req: IncomingMessage, maxBytes: number): Promise<Buffer>
   return Buffer.concat(chunks);
 }
 
-async function readFormBody(req: IncomingMessage, maxBytes = 32 * 1024): Promise<URLSearchParams> {
+async function readFormBody(req: IncomingMessage, maxBytes = 64 * 1024): Promise<URLSearchParams> {
   return new URLSearchParams((await readBody(req, maxBytes)).toString('utf8'));
 }
 
-/**
- * Render's proxy appends the real client address to X-Forwarded-For, so the last entry
- * is the one the proxy vouches for; the first can be written by the client itself.
- */
-function clientIp(req: IncomingMessage): string {
-  const header = req.headers?.['x-forwarded-for'];
-  const raw = Array.isArray(header) ? header.join(',') : (header ?? '');
-  const last = raw
-    .split(',')
-    .map((s) => s.trim())
-    .filter(Boolean)
-    .pop();
-  return last || req.socket?.remoteAddress || 'unknown';
+async function parseMultipartForm(
+  req: IncomingMessage,
+  maxBytes = 25 * 1024 * 1024,
+): Promise<FormData> {
+  const raw = await readBody(req, maxBytes);
+  const contentType = String(req.headers?.['content-type'] ?? 'application/octet-stream');
+  const webReq = new Request('http://localhost/upload', {
+    method: 'POST',
+    headers: { 'content-type': contentType },
+    body: new Uint8Array(raw),
+  });
+  return webReq.formData();
 }
 
 function blankProposal(): DraftTaskProposal {
@@ -138,101 +209,349 @@ function blankProposal(): DraftTaskProposal {
     dueDate: null,
     dateNote: null,
     doneWhen: '',
+    company: null,
+    priority: 'normal',
+    description: '',
+    subtasks: [],
+    wasElaborated: false,
     confidence: 1,
   };
 }
 
-export function createHttpHandler(deps: {
+export interface HttpHandlerDeps {
   config: AppConfig;
   db: SqlExecutor;
   slack: PulseSlackClient;
   listRepo: SlackListRepo;
   ai?: AiRouter;
+  proofPipeline?: ProofPipeline;
   socketHealth?: SocketHealthState;
-}) {
+  fetchImpl?: typeof fetch;
+  allowPreviewAutoLogin?: boolean;
+}
+
+export function createHttpHandler(deps: HttpHandlerDeps) {
   const { config, db } = deps;
-  // A wrong access code is the only thing worth guessing at, so it is the tightest limit.
-  const loginLimiter = new RateLimiter(8, 15 * 60_000);
+  const authLimiter = new RateLimiter(15, 15 * 60_000);
   const draftLimiter = new RateLimiter(30, 60 * 60_000);
   const transcribeLimiter = new RateLimiter(20, 10 * 60_000);
-  const accessCodeEnabled = Boolean(config.DASHBOARD_ACCESS_CODE);
 
   return async (req: IncomingMessage, res: ServerResponse): Promise<void> => {
     try {
       const method = (req.method ?? 'GET').toUpperCase();
       const url = new URL(req.url ?? '/', 'http://localhost');
       const pathname = url.pathname;
+      const baseUrl = getPublicBaseUrl(req, config);
+      const secure = isSecureRequest(req, config);
 
-      if (method === 'GET' && pathname === '/healthz') {
+      /* ------------------------------------------------ lightweight ping & healthz */
+      if ((method === 'GET' || method === 'HEAD') && pathname === '/ping') {
+        sendSecurityHeaders(res);
+        res.writeHead(200, { 'Content-Type': 'text/plain; charset=utf-8' });
+        res.end(method === 'HEAD' ? undefined : 'ok');
+        return;
+      }
+
+      if ((method === 'GET' || method === 'HEAD') && pathname === '/healthz') {
         try {
-          await db.query('SELECT 1');
+          const timeoutPromise = new Promise<never>((_, reject) =>
+            setTimeout(() => reject(new Error('Database health check timeout')), 2500),
+          );
+          await Promise.race([db.query('SELECT 1'), timeoutPromise]);
           const latestSweep = await getLatestSweepRun(db);
-          sendJson(res, 200, {
-            status: 'ok',
-            dryRun: config.DRY_RUN,
-            socketConnected: deps.socketHealth?.connected ?? null,
-            lastSweepAt: latestSweep?.startedAt?.toISOString() ?? null,
-            lastSweepStatus: latestSweep?.status ?? null,
-          });
+          sendSecurityHeaders(res);
+          res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8' });
+          if (method === 'HEAD') {
+            res.end();
+          } else {
+            res.end(
+              JSON.stringify({
+                status: 'ok',
+                dryRun: config.DRY_RUN,
+                testOnlyUser: config.TEST_ONLY_USER_ID ?? null,
+                socketConnected: deps.socketHealth?.connected ?? null,
+                lastSweepAt: latestSweep?.startedAt?.toISOString() ?? null,
+                lastSweepStatus: latestSweep?.status ?? null,
+              }),
+            );
+          }
         } catch (error) {
-          sendJson(res, 503, {
-            status: 'error',
-            error: error instanceof Error ? error.message : String(error),
-          });
+          sendSecurityHeaders(res);
+          res.writeHead(503, { 'Content-Type': 'application/json; charset=utf-8' });
+          res.end(
+            method === 'HEAD'
+              ? undefined
+              : JSON.stringify({
+                  status: 'error',
+                  error: error instanceof Error ? error.message : String(error),
+                }),
+          );
         }
         return;
       }
 
-      /* ------------------------------------------------ sign in, no Slack needed */
-      if (method === 'GET' && (pathname === '/' || pathname === '/login')) {
-        sendHtml(req, res, 200, renderLoginPage({ accessCodeEnabled }));
+      /* ------------------------------------------------ static assets */
+      if (method === 'GET' && pathname === '/assets/worklet.js') {
+        sendSecurityHeaders(res);
+        res.writeHead(200, { 'Content-Type': 'application/javascript; charset=utf-8' });
+        res.end(WORKLET_JS);
         return;
       }
 
-      if (method === 'POST' && pathname === '/login') {
-        if (!config.DASHBOARD_ACCESS_CODE) {
-          sendHtml(req, res, 404, renderLoginPage({ accessCodeEnabled: false }));
-          return;
-        }
-        const ip = clientIp(req);
-        if (!loginLimiter.take(ip)) {
-          sendHtml(req, res, 429, renderLoginPage({ accessCodeEnabled: true, error: 'busy' }));
-          return;
-        }
-        const form = await readFormBody(req, 4 * 1024);
-        const code = form.get('code') ?? '';
-        if (!accessCodeMatches(code, config.DASHBOARD_ACCESS_CODE)) {
-          await recordAppEvent(db, {
-            level: 'warn',
-            category: 'dashboard_login',
-            message: 'A dashboard sign-in was attempted with the wrong access code.',
-          }).catch(() => undefined);
-          sendHtml(req, res, 401, renderLoginPage({ accessCodeEnabled: true, error: 'wrong' }));
-          return;
-        }
-        loginLimiter.reset(ip);
-        const token = signDashboardToken(config.DASHBOARD_SECRET, {
-          userId: config.PULSE_MANAGER_ID,
+      /* ------------------------------------------------ MCP OAuth & Remote MCP */
+      const handledOAuth = await handleMcpOAuthRoutes({
+        req,
+        res,
+        method,
+        pathname,
+        url,
+        db,
+        config,
+        readBody: (max) => readBody(req, max),
+      });
+      if (handledOAuth) return;
+
+      if (pathname === '/mcp') {
+        await handleMcpHttp({
+          req,
+          res,
+          method,
+          db,
+          config,
+          slack: deps.slack,
+          listRepo: deps.listRepo,
+          ai: deps.ai,
+          proofPipeline: deps.proofPipeline,
+          readBody: (max) => readBody(req, max),
         });
-        redirect(res, `/d/${token}?tab=home`);
         return;
       }
 
-      /* ---------------------------------------------------------------- dashboard */
-      const dashMatch = pathname.match(/^\/d\/([^/]+)(\/.*)?$/);
-      if (dashMatch) {
-        const token = decodeURIComponent(dashMatch[1]!);
-        const subPath = dashMatch[2] ?? '';
-        const auth = verifyDashboardToken(token, config.DASHBOARD_SECRET);
+      /* ------------------------------------------------ Google OAuth sign-in only */
+      const googleConfigured = Boolean(config.GOOGLE_CLIENT_ID && config.GOOGLE_CLIENT_SECRET);
+      const cookies = parseCookies(req);
+      let sessionUser: SessionUser | null = verifySessionCookie(
+        cookies[SESSION_COOKIE_NAME],
+        config.DASHBOARD_SECRET,
+      );
 
-        if (!auth.valid) {
-          sendHtml(req, res, 403, renderLinkProblemPage(auth.reason, accessCodeEnabled));
+      if (method === 'GET' && (pathname === '/' || pathname === '/login')) {
+        if (sessionUser) {
+          redirect(res, '/app?tab=home');
+          return;
+        }
+        if (deps.allowPreviewAutoLogin) {
+          const previewUser: SessionUser = {
+            email: 'manav@fracture.co',
+            name: 'Preview Manager',
+            slackUserId: config.PULSE_MANAGER_ID,
+            companies: [...COMPANIES],
+            isManager: true,
+          };
+          res.setHeader(
+            'Set-Cookie',
+            serializeCookie(
+              SESSION_COOKIE_NAME,
+              signSessionCookie(config.DASHBOARD_SECRET, previewUser),
+              { maxAgeSec: 30 * 24 * 60 * 60, secure },
+            ),
+          );
+          redirect(res, '/app?tab=home');
           return;
         }
 
-        const basePath = `/d/${encodeURIComponent(token)}`;
-        // Who is acting: the person the link was issued to, else the configured manager.
-        const actorId = auth.payload.uid ?? config.PULSE_MANAGER_ID;
+        const errParam = url.searchParams.get('error');
+        const errCode =
+          errParam === 'domain' || errParam === 'oauth' || errParam === 'unconfigured' || errParam === 'busy'
+            ? errParam
+            : undefined;
+        sendHtml(
+          req,
+          res,
+          200,
+          renderLoginPage({
+            googleConfigured,
+            allowedDomains: config.allowedEmailDomains,
+            error: errCode,
+            attemptedEmail: url.searchParams.get('email') ?? undefined,
+          }),
+        );
+        return;
+      }
+
+      if (method === 'GET' && pathname === '/auth/google') {
+        if (!googleConfigured) {
+          redirect(res, '/?error=unconfigured');
+          return;
+        }
+        const nonce = crypto.randomBytes(16).toString('base64url');
+        const codeVerifier = crypto.randomBytes(32).toString('base64url');
+        const stateCookie = signOAuthStateCookie(config.DASHBOARD_SECRET, {
+          nonce,
+          codeVerifier,
+          nextPath: '/app?tab=home',
+        });
+        const googleUrl = buildGoogleAuthorizeUrl({
+          clientId: config.GOOGLE_CLIENT_ID!,
+          redirectUri: `${baseUrl}/auth/google/callback`,
+          state: nonce,
+          codeChallenge: sha256Base64Url(codeVerifier),
+        });
+        res.setHeader(
+          'Set-Cookie',
+          serializeCookie(OAUTH_STATE_COOKIE_NAME, stateCookie, { maxAgeSec: 600, secure }),
+        );
+        redirect(res, googleUrl);
+        return;
+      }
+
+      if (method === 'GET' && pathname === '/auth/google/callback') {
+        const ip = String(req.headers['x-forwarded-for'] ?? req.socket?.remoteAddress ?? 'unknown');
+        if (!authLimiter.take(ip)) {
+          redirect(res, '/?error=busy');
+          return;
+        }
+        const code = url.searchParams.get('code') ?? '';
+        const state = url.searchParams.get('state') ?? '';
+        const stateCookie = verifyOAuthStateCookie(
+          cookies[OAUTH_STATE_COOKIE_NAME],
+          config.DASHBOARD_SECRET,
+        );
+
+        if (!googleConfigured || !code || !state || !stateCookie || stateCookie.nonce !== state) {
+          redirect(res, '/?error=oauth');
+          return;
+        }
+
+        try {
+          const profile = await exchangeGoogleCode({
+            clientId: config.GOOGLE_CLIENT_ID!,
+            clientSecret: config.GOOGLE_CLIENT_SECRET!,
+            code,
+            codeVerifier: stateCookie.codeVerifier,
+            redirectUri: `${baseUrl}/auth/google/callback`,
+            fetchImpl: deps.fetchImpl,
+          });
+
+          if (!isEmailAllowed(profile.email, profile.emailVerified, config)) {
+            await recordAppEvent(db, {
+              level: 'warn',
+              category: 'google_auth_denied',
+              message: `Denied login for ${profile.email}`,
+            }).catch(() => undefined);
+            redirect(res, `/?error=domain&email=${encodeURIComponent(profile.email)}`);
+            return;
+          }
+
+          const matchedPerson = await findPersonByEmail(db, profile.email);
+          const slackId = matchedPerson?.slackUserId ?? null;
+          const user: SessionUser = {
+            email: profile.email,
+            name: profile.name || matchedPerson?.displayName || profile.email,
+            picture: profile.picture,
+            slackUserId: slackId,
+            companies: matchedPerson?.companies ?? [...COMPANIES],
+            isManager:
+              !slackId ||
+              slackId === config.PULSE_MANAGER_ID ||
+              slackId === config.adminRecipientId,
+          };
+
+          const sessionCookie = serializeCookie(
+            SESSION_COOKIE_NAME,
+            signSessionCookie(config.DASHBOARD_SECRET, user),
+            { maxAgeSec: 30 * 24 * 60 * 60, secure },
+          );
+          const clearStateCookie = serializeCookie(OAUTH_STATE_COOKIE_NAME, '', {
+            maxAgeSec: 0,
+            secure,
+          });
+          res.setHeader('Set-Cookie', [sessionCookie, clearStateCookie]);
+
+          // If this Google sign-in started from Claude MCP /oauth/authorize, finish it now
+          if (stateCookie.mcp) {
+            const mcpCode = await createOAuthCode(db, {
+              clientId: stateCookie.mcp.clientId,
+              redirectUri: stateCookie.mcp.redirectUri,
+              codeChallenge: stateCookie.mcp.codeChallenge,
+              userEmail: user.email,
+              userName: user.name,
+              slackUserId: user.slackUserId ?? null,
+              scope: stateCookie.mcp.scope ?? 'pulse',
+              expiresAt: new Date(Date.now() + 5 * 60 * 1000),
+            });
+            const target = new URL(stateCookie.mcp.redirectUri);
+            target.searchParams.set('code', mcpCode);
+            if (stateCookie.mcp.state) target.searchParams.set('state', stateCookie.mcp.state);
+            res.writeHead(302, { Location: target.toString(), 'Cache-Control': 'no-store' });
+            res.end();
+            return;
+          }
+
+          redirect(res, stateCookie.nextPath || '/app?tab=home');
+          return;
+        } catch (error) {
+          await recordAppEvent(db, {
+            level: 'error',
+            category: 'google_auth_error',
+            message: error instanceof Error ? error.message : String(error),
+          }).catch(() => undefined);
+          redirect(res, '/?error=oauth');
+          return;
+        }
+      }
+
+      if (method === 'POST' && pathname === '/logout') {
+        res.setHeader(
+          'Set-Cookie',
+          serializeCookie(SESSION_COOKIE_NAME, '', { maxAgeSec: 0, secure }),
+        );
+        redirect(res, '/');
+        return;
+      }
+
+      /* ------------------------------------------------ authenticated dashboard (/app or /d/:token) */
+      let basePath = '';
+      let subPath = '';
+      let authKey = '';
+
+      if (pathname === '/app' || pathname.startsWith('/app/')) {
+        if (!sessionUser) {
+          if (method === 'GET' && pathname === '/app') {
+            redirect(res, '/');
+            return;
+          }
+          sendHtml(req, res, 401, renderLinkProblemPage('Your session has expired'));
+          return;
+        }
+        basePath = '/app';
+        subPath = pathname.slice(4);
+        authKey = sessionUser.email;
+      } else {
+        const dashMatch = pathname.match(/^\/d\/([^/]+)(\/.*)?$/);
+        if (dashMatch) {
+          const token = decodeURIComponent(dashMatch[1]!);
+          const auth = verifyDashboardToken(token, config.DASHBOARD_SECRET);
+          if (!auth.valid) {
+            sendHtml(req, res, 403, renderLinkProblemPage(auth.reason));
+            return;
+          }
+          basePath = `/d/${encodeURIComponent(token)}`;
+          subPath = dashMatch[2] ?? '';
+          authKey = token;
+          sessionUser = sessionUser ?? {
+            email: 'manager@pulse.local',
+            name: 'Pulse Manager',
+            slackUserId: auth.payload.uid ?? config.PULSE_MANAGER_ID,
+            companies: [...COMPANIES],
+            isManager: true,
+          };
+        }
+      }
+
+      if (basePath && sessionUser) {
+        const actorId = sessionUser.slackUserId ?? config.PULSE_MANAGER_ID;
+        const todayIso = getLocalParts(new Date(), config.TZ).dateIso;
 
         if (method === 'GET' && (subPath === '' || subPath === '/')) {
           const rawTab = url.searchParams.get('tab') ?? 'home';
@@ -243,7 +562,8 @@ export function createHttpHandler(deps: {
           const html = await renderDashboardHtml({
             config,
             db,
-            token,
+            basePath,
+            user: sessionUser,
             tab,
             query: url.searchParams,
             ai: deps.ai,
@@ -265,49 +585,29 @@ export function createHttpHandler(deps: {
           return;
         }
 
-        if (method === 'POST' && subPath === '/review/approve') {
-          const form = await readFormBody(req);
-          const proofId = Number(form.get('proofId'));
-          if (Number.isInteger(proofId) && proofId > 0) {
-            await approveSubmittedProof({
-              db,
-              slack: deps.slack,
-              listRepo: deps.listRepo,
-              proofId,
-              reviewerSlackId: actorId,
-            });
-          }
-          redirect(res, `${basePath}?tab=review`);
+        if (method === 'GET' && subPath === '/task-detail') {
+          const taskId = url.searchParams.get('id')?.trim() ?? '';
+          const back = safeBackPath(url.searchParams.get('back'), `${basePath}?tab=board`);
+          const frag = await renderTaskDetailHtml({ db, basePath, taskId, backUrl: back, todayIso });
+          sendHtml(req, res, 200, frag);
           return;
         }
 
-        if (method === 'POST' && subPath === '/review/send-back') {
-          const form = await readFormBody(req);
-          const proofId = Number(form.get('proofId'));
-          const note = form.get('note') ?? '';
-          if (Number.isInteger(proofId) && proofId > 0) {
-            await sendBackSubmittedProof({
-              db,
-              slack: deps.slack,
-              listRepo: deps.listRepo,
-              proofId,
-              reviewerSlackId: actorId,
-              note,
-            });
-          }
-          redirect(res, `${basePath}?tab=review`);
-          return;
-        }
-
-        /* ------------------------------------------------ plan: draft, edit, approve */
+        /* ------------------------------------------------ plan drafting & approval */
         if (method === 'POST' && subPath === '/plan/draft') {
           const form = await readFormBody(req, 16 * 1024);
           const prompt = (form.get('prompt') ?? '').trim().slice(0, 4000);
+          const defaultCompany = normalizeCompanyName(form.get('defaultCompany'));
+          const rawPriority = form.get('defaultPriority') ?? 'normal';
+          const defaultPriority: TaskPriority = (TASK_PRIORITIES as readonly string[]).includes(rawPriority)
+            ? (rawPriority as TaskPriority)
+            : 'normal';
+
           if (prompt.length < 3) {
             redirect(res, `${basePath}?tab=home&notice=empty#compose`);
             return;
           }
-          if (!draftLimiter.take(token)) {
+          if (!draftLimiter.take(authKey)) {
             redirect(res, `${basePath}?tab=home&notice=busy#compose`);
             return;
           }
@@ -319,11 +619,17 @@ export function createHttpHandler(deps: {
             notice = 'ai_off';
           } else {
             try {
-              const roster = await getActiveRoster(db);
+              const [roster, contacts] = await Promise.all([
+                getActiveRoster(db),
+                listContacts(db),
+              ]);
               const drafted = await draftTasksFromPrompt({
                 ai: deps.ai,
                 promptText: prompt,
                 roster,
+                contacts,
+                defaultCompany,
+                defaultPriority,
                 timeZone: config.TZ,
               });
               tasks = drafted.proposals;
@@ -376,18 +682,29 @@ export function createHttpHandler(deps: {
             : 0;
           const rows: PlanRowInput[] = [];
           for (let i = 0; i < count; i += 1) {
+            const subtasksRaw = (form.get(`subtasks_${i}`) ?? '')
+              .split(/\r?\n/)
+              .map((s) => s.trim())
+              .filter(Boolean);
+            const rawPri = form.get(`priority_${i}`) ?? 'normal';
             rows.push({
               title: form.get(`title_${i}`) ?? '',
               ownerSlackId: form.get(`owner_${i}`) ?? '',
               dueDate: form.get(`due_${i}`) ?? '',
               doneWhen: form.get(`done_${i}`) ?? '',
+              company: normalizeCompanyName(form.get(`company_${i}`)),
+              priority: (TASK_PRIORITIES as readonly string[]).includes(rawPri)
+                ? (rawPri as TaskPriority)
+                : 'normal',
+              description: form.get(`desc_${i}`) ?? '',
+              subtasks: subtasksRaw,
               skipped: form.get(`skip_${i}`) === '1',
             });
           }
 
           const roster = await getActiveRoster(db);
           const plan = validatePlanRows(rows, {
-            todayIso: getLocalParts(new Date(), config.TZ).dateIso,
+            todayIso,
             activeOwnerIds: new Set(roster.map((p) => p.slackUserId)),
           });
 
@@ -396,7 +713,6 @@ export function createHttpHandler(deps: {
             return;
           }
           if (plan.hasErrors) {
-            // Keep what the manager typed, so fixing one field does not lose the rest.
             await updateTaskDraftTasks(db, draftId, plan.proposals);
             redirect(res, `${basePath}?tab=home&draft=${draftId}&notice=fix#compose`);
             return;
@@ -429,32 +745,28 @@ export function createHttpHandler(deps: {
         }
 
         if (method === 'POST' && subPath === '/plan/transcribe') {
-          if (!transcribeLimiter.take(token)) {
+          if (!transcribeLimiter.take(authKey)) {
             sendJson(res, 429, { error: 'Too many recordings in a short time. Wait a few minutes.' });
             return;
           }
           if (!deps.ai?.configured) {
-            sendJson(res, 503, {
-              error: 'No AI key is set up, so recordings cannot be typed out. You can type instead.',
-            });
+            sendJson(res, 503, { error: 'No AI key is configured for transcription.' });
             return;
           }
-
           let bytes: Buffer;
           try {
             bytes = await readBody(req, MAX_AUDIO_BYTES);
           } catch (error) {
             if (error instanceof PayloadTooLargeError) {
-              sendJson(res, 413, { error: 'That recording is too long. Keep it under three minutes.' });
+              sendJson(res, 413, { error: 'Keep recordings under three minutes.' });
               return;
             }
             throw error;
           }
           if (!looksLikeWav(bytes)) {
-            sendJson(res, 400, { error: 'That did not look like a recording.' });
+            sendJson(res, 400, { error: 'Invalid audio payload.' });
             return;
           }
-
           try {
             const result = await transcribeAudio({ ai: deps.ai, bytes });
             await recordAiUsage(db, {
@@ -472,14 +784,481 @@ export function createHttpHandler(deps: {
               category: 'plan_transcribe',
               message: error instanceof Error ? error.message : String(error),
             }).catch(() => undefined);
-            sendJson(res, 502, {
-              error:
-                'The AI could not type that out just now. Try again, or type your request instead.',
-            });
+            sendJson(res, 502, { error: 'Transcription failed. Try again or type instead.' });
           }
           return;
         }
 
+        /* ------------------------------------------------ tasks: quick-create, update, subtasks, remind, proof */
+        if (method === 'POST' && subPath === '/tasks/quick-create') {
+          const form = await readFormBody(req);
+          const rawTitle = (form.get('title') ?? '').trim();
+          const ownerSlackId = (form.get('ownerSlackId') ?? '').trim();
+          const dueDate = (form.get('dueDate') ?? '').trim();
+          const company = normalizeCompanyName(form.get('company'));
+          const rawPri = form.get('priority') ?? 'normal';
+          const priority: TaskPriority = (TASK_PRIORITIES as readonly string[]).includes(rawPri)
+            ? (rawPri as TaskPriority)
+            : 'normal';
+          const doneWhenInput = (form.get('doneWhen') ?? '').trim();
+          const elaborate = form.get('elaborate') === '1';
+
+          if (!rawTitle || !ownerSlackId || !isValidIsoDate(dueDate)) {
+            redirect(res, `${basePath}?tab=calendar&notice=fix`);
+            return;
+          }
+
+          let title = rawTitle.slice(0, 200);
+          let doneWhen = doneWhenInput || `Verified deliverable for "${title}"`;
+          let description: string | null = null;
+          let subtasks = buildSubtasksFromStrings([]);
+
+          if (elaborate && deps.ai?.configured) {
+            try {
+              const [roster, contacts] = await Promise.all([
+                getActiveRoster(db),
+                listContacts(db),
+              ]);
+              const drafted = await draftTasksFromPrompt({
+                ai: deps.ai,
+                promptText: `${rawTitle}${company ? ` for ${company}` : ''}${doneWhenInput ? `. Done when: ${doneWhenInput}` : ''}`,
+                roster,
+                contacts,
+                defaultCompany: company,
+                defaultPriority: priority,
+                timeZone: config.TZ,
+              });
+              const first = drafted.proposals[0];
+              if (first) {
+                title = first.title;
+                doneWhen = doneWhenInput || first.doneWhen;
+                description = first.description || null;
+                subtasks = buildSubtasksFromStrings(first.subtasks);
+              }
+            } catch {
+              /* fall back to direct fields */
+            }
+          }
+
+          const resCreate = await createAndNotifyTasks({
+            db,
+            slack: deps.slack,
+            listRepo: deps.listRepo,
+            listId: config.PULSE_LIST_ID,
+            rows: [
+              {
+                title,
+                ownerSlackId,
+                dueDate,
+                doneWhen,
+                company,
+                priority,
+                description,
+                subtasks,
+              },
+            ],
+            actorId,
+            contextTag: `calendar_create:${Date.now()}`,
+          });
+          redirect(res, `${basePath}?tab=calendar&notice=assigned&n=${resCreate.created.length}`);
+          return;
+        }
+
+        if (method === 'POST' && subPath === '/tasks/update') {
+          const form = await readFormBody(req);
+          const taskId = form.get('taskId')?.trim() ?? '';
+          const back = safeBackPath(form.get('back'), `${basePath}?tab=board`);
+          const task = taskId ? await getTaskById(db, taskId) : null;
+          if (!task) {
+            redirect(res, back);
+            return;
+          }
+
+          const title = (form.get('title') ?? '').trim() || task.title;
+          const company = normalizeCompanyName(form.get('company'));
+          const ownerSlackId = (form.get('ownerSlackId') ?? '').trim() || null;
+          const dueRaw = (form.get('dueDate') ?? '').trim();
+          const dueDate = dueRaw && isValidIsoDate(dueRaw) ? dueRaw : null;
+          const statusRaw = form.get('status') ?? task.status;
+          const status: TaskStatus = (TASK_STATUSES as readonly string[]).includes(statusRaw)
+            ? (statusRaw as TaskStatus)
+            : task.status;
+          const priRaw = form.get('priority') ?? task.priority ?? 'normal';
+          const priority: TaskPriority = (TASK_PRIORITIES as readonly string[]).includes(priRaw)
+            ? (priRaw as TaskPriority)
+            : 'normal';
+          const description = (form.get('description') ?? '').trim() || null;
+          const doneWhen = (form.get('doneWhen') ?? '').trim() || null;
+
+          await deps.listRepo.updateTaskCells(task.slackListId, task.slackItemId, {
+            title,
+            ...(doneWhen ? { doneWhen } : {}),
+            status,
+            ...(dueDate ? { dueDate } : {}),
+            ownerSlackId,
+            company,
+            priority,
+          });
+          await updateTaskLocalFields(db, task.slackItemId, {
+            title,
+            company,
+            ownerSlackId,
+            dueDate,
+            status,
+            priority,
+            description,
+            doneWhen,
+          });
+
+          const sep = back.includes('?') ? '&' : '?';
+          redirect(res, `${back}${sep}notice=updated`);
+          return;
+        }
+
+        if (method === 'POST' && subPath === '/tasks/subtask-add') {
+          const form = await readFormBody(req);
+          const taskId = form.get('taskId')?.trim() ?? '';
+          const title = (form.get('title') ?? '').trim().slice(0, 200);
+          const back = safeBackPath(form.get('back'), `${basePath}?tab=board`);
+          const task = taskId ? await getTaskById(db, taskId) : null;
+          if (task && title) {
+            const next = [
+              ...(task.subtasks ?? []),
+              { id: crypto.randomUUID().slice(0, 8), title, done: false },
+            ];
+            await updateTaskLocalFields(db, task.slackItemId, { subtasks: next });
+          }
+          redirect(res, back);
+          return;
+        }
+
+        if (method === 'POST' && subPath === '/tasks/subtask-toggle') {
+          const form = await readFormBody(req);
+          const taskId = form.get('taskId')?.trim() ?? '';
+          const subtaskId = form.get('subtaskId')?.trim() ?? '';
+          const back = safeBackPath(form.get('back'), `${basePath}?tab=board`);
+          const task = taskId ? await getTaskById(db, taskId) : null;
+          if (task && subtaskId) {
+            const next = (task.subtasks ?? []).map((s) =>
+              s.id === subtaskId ? { ...s, done: !s.done } : s,
+            );
+            await updateTaskLocalFields(db, task.slackItemId, { subtasks: next });
+          }
+          redirect(res, back);
+          return;
+        }
+
+        if (method === 'POST' && subPath === '/tasks/comment') {
+          const form = await readFormBody(req);
+          const taskId = form.get('taskId')?.trim() ?? '';
+          const body = (form.get('body') ?? '').trim().slice(0, 2000);
+          const back = safeBackPath(form.get('back'), `${basePath}?tab=board`);
+          if (taskId && body) {
+            await addTaskComment(db, {
+              taskId,
+              authorId: actorId,
+              authorName: sessionUser.name,
+              body,
+            });
+          }
+          redirect(res, back);
+          return;
+        }
+
+        if (method === 'POST' && subPath === '/tasks/remind') {
+          const form = await readFormBody(req);
+          const taskId = form.get('taskId')?.trim() ?? '';
+          const back = safeBackPath(form.get('back'), `${basePath}?tab=board`);
+          const task = taskId ? await getTaskById(db, taskId) : null;
+          if (task?.ownerSlackId) {
+            await deps.slack.postMessage({
+              kind: 'dm',
+              userId: task.ownerSlackId,
+              text: `Reminder: ${task.company ? `[${task.company}] ` : ''}${task.title}`,
+              blocks: buildNudgeDmBlocks(task, 2),
+              contextLabel: `web_nudge:${task.slackItemId}`,
+            });
+            await addTaskComment(db, {
+              taskId: task.slackItemId,
+              authorId: actorId,
+              authorName: sessionUser.name,
+              body: `Sent reminder DM from dashboard.`,
+            });
+          }
+          const sep = back.includes('?') ? '&' : '?';
+          redirect(res, `${back}${sep}notice=reminded`);
+          return;
+        }
+
+        if (method === 'POST' && (subPath === '/tasks/proof' || subPath === '/tasks/proof-json')) {
+          const isJsonResp = subPath === '/tasks/proof-json';
+          const form = await parseMultipartForm(req);
+          const taskId = String(form.get('taskId') ?? '').trim();
+          const back = safeBackPath(String(form.get('back') ?? ''), `${basePath}?tab=board`);
+          const proofUrl = String(form.get('proofUrl') ?? '').trim() || null;
+          const note = String(form.get('note') ?? '').trim() || null;
+
+          const uploadedEntries = form.getAll('files');
+          const webFiles: WebUploadedProofFile[] = [];
+          for (const entry of uploadedEntries.slice(0, 3)) {
+            if (typeof entry !== 'string' && entry.size > 0) {
+              const ext = extractFileExtension(entry.name);
+              if (!ext) continue;
+              const ab = await entry.arrayBuffer();
+              webFiles.push({
+                filename: entry.name || `proof.${ext}`,
+                mimeType: entry.type || 'application/octet-stream',
+                bytes: Buffer.from(ab),
+              });
+            }
+          }
+
+          const task = taskId ? await getTaskById(db, taskId) : null;
+          if (!task || !deps.proofPipeline || (!proofUrl && webFiles.length === 0 && !note)) {
+            if (isJsonResp) {
+              sendJson(res, 400, { ok: false, error: 'Select a task and provide a link, file, or note.' });
+            } else {
+              redirect(res, back);
+            }
+            return;
+          }
+
+          try {
+            const resProof = await deps.proofPipeline.processSubmission({
+              taskId: task.slackItemId,
+              listId: task.slackListId,
+              submittedBy: sessionUser.slackUserId ?? sessionUser.name,
+              url: proofUrl,
+              webFiles,
+              note,
+              skipAckDm: true,
+            });
+            if (isJsonResp) {
+              sendJson(res, 200, { ok: true, ...resProof });
+            } else {
+              const sep = back.includes('?') ? '&' : '?';
+              redirect(res, `${back}${sep}notice=proof_ok`);
+            }
+          } catch (error) {
+            const errMsg = error instanceof Error ? error.message : String(error);
+            if (isJsonResp) {
+              sendJson(res, 400, { ok: false, error: errMsg });
+            } else {
+              redirect(res, back);
+            }
+          }
+          return;
+        }
+
+        if (method === 'POST' && subPath === '/assistant/chat') {
+          const raw = (await readBody(req, 32 * 1024)).toString('utf8');
+          const payload = JSON.parse(raw || '{}') as { message?: string };
+          const msg = (payload.message ?? '').trim();
+          if (!msg) {
+            sendJson(res, 400, { error: 'Message is required.' });
+            return;
+          }
+          const out = await runPulseAssistantTurn({
+            ctx: {
+              config,
+              db,
+              slack: deps.slack,
+              listRepo: deps.listRepo,
+              ai: deps.ai,
+              proofPipeline: deps.proofPipeline,
+              actorEmail: sessionUser.email,
+              actorName: sessionUser.name,
+              actorSlackId: actorId,
+            },
+            message: msg,
+            channelLabel: 'web',
+          });
+          sendJson(res, 200, out);
+          return;
+        }
+
+        /* ------------------------------------------------ recurring rules */
+        if (method === 'POST' && subPath === '/recurring/create') {
+          const form = await readFormBody(req);
+          const title = (form.get('title') ?? '').trim();
+          const doneWhen = (form.get('doneWhen') ?? '').trim();
+          const company = normalizeCompanyName(form.get('company'));
+          const ownerSlackId = (form.get('ownerSlackId') ?? '').trim() || null;
+          const rawPri = form.get('priority') ?? 'normal';
+          const priority: TaskPriority = (TASK_PRIORITIES as readonly string[]).includes(rawPri)
+            ? (rawPri as TaskPriority)
+            : 'normal';
+          const cadenceRaw = form.get('cadence') ?? 'weekly';
+          const cadence: RecurringCadence =
+            cadenceRaw === 'daily_workdays' || cadenceRaw === 'monthly' ? cadenceRaw : 'weekly';
+          const dayNum = Number(form.get('dayNum'));
+
+          if (title && doneWhen) {
+            await createRecurringRule(db, {
+              slackListId: config.PULSE_LIST_ID,
+              title,
+              ownerSlackId,
+              doneWhen,
+              company,
+              priority,
+              cadence,
+              dayOfWeek: cadence === 'weekly' && !Number.isNaN(dayNum) ? Math.min(Math.max(dayNum, 0), 6) : null,
+              dayOfMonth: cadence === 'monthly' && !Number.isNaN(dayNum) ? Math.min(Math.max(dayNum, 1), 31) : null,
+              createdBy: actorId,
+            });
+          }
+          redirect(res, `${basePath}?tab=recurring`);
+          return;
+        }
+
+        if (method === 'POST' && subPath === '/recurring/toggle') {
+          const form = await readFormBody(req);
+          const id = Number(form.get('id'));
+          const active = form.get('active') === '1';
+          if (Number.isInteger(id) && id > 0) await setRecurringRuleActive(db, id, active);
+          redirect(res, `${basePath}?tab=recurring`);
+          return;
+        }
+
+        if (method === 'POST' && subPath === '/recurring/delete') {
+          const form = await readFormBody(req);
+          const id = Number(form.get('id'));
+          if (Number.isInteger(id) && id > 0) await deleteRecurringRule(db, id);
+          redirect(res, `${basePath}?tab=recurring`);
+          return;
+        }
+
+        /* ------------------------------------------------ review queue */
+        if (method === 'POST' && subPath === '/review/approve') {
+          const form = await readFormBody(req);
+          const proofId = Number(form.get('proofId'));
+          if (Number.isInteger(proofId) && proofId > 0) {
+            await approveSubmittedProof({
+              db,
+              slack: deps.slack,
+              listRepo: deps.listRepo,
+              proofId,
+              reviewerSlackId: actorId,
+            });
+          }
+          redirect(res, `${basePath}?tab=review`);
+          return;
+        }
+
+        if (method === 'POST' && subPath === '/review/send-back') {
+          const form = await readFormBody(req);
+          const proofId = Number(form.get('proofId'));
+          const note = form.get('note') ?? '';
+          if (Number.isInteger(proofId) && proofId > 0) {
+            await sendBackSubmittedProof({
+              db,
+              slack: deps.slack,
+              listRepo: deps.listRepo,
+              proofId,
+              reviewerSlackId: actorId,
+              note,
+            });
+          }
+          redirect(res, `${basePath}?tab=review`);
+          return;
+        }
+
+        /* ------------------------------------------------ people & business contacts */
+        if (method === 'POST' && subPath === '/people/leave') {
+          const form = await readFormBody(req);
+          const userId = form.get('userId')?.trim() ?? '';
+          const clear = form.get('clear') === '1';
+          const untilDate = form.get('untilDate')?.trim() ?? '';
+
+          if (userId) {
+            if (clear || !untilDate) {
+              await setPersonOnLeaveUntil(db, userId, null);
+            } else if (isValidIsoDate(untilDate)) {
+              await setPersonOnLeaveUntil(db, userId, untilDate);
+            }
+          }
+          redirect(res, `${basePath}?tab=people`);
+          return;
+        }
+
+        if (method === 'POST' && subPath === '/people/profile') {
+          const form = await readFormBody(req);
+          const userId = form.get('userId')?.trim() ?? '';
+          if (userId) {
+            const companies = form
+              .getAll('companies')
+              .map((c) => normalizeCompanyName(c))
+              .filter((c): c is string => Boolean(c));
+            const roleTitle = form.get('roleTitle')?.trim() || null;
+            const altEmails = (form.get('altEmails') ?? '')
+              .split(',')
+              .map((e) => e.trim().toLowerCase())
+              .filter(Boolean);
+            await setPersonProfile(db, userId, { companies, roleTitle, altEmails });
+          }
+          redirect(res, `${basePath}?tab=people&notice=contacts_saved&n=1`);
+          return;
+        }
+
+        if (method === 'POST' && subPath === '/contacts/save') {
+          const form = await readFormBody(req);
+          const name = (form.get('name') ?? '').trim();
+          if (name) {
+            await upsertContact(db, {
+              name,
+              email: form.get('email'),
+              phone: form.get('phone'),
+              roleTitle: form.get('roleTitle'),
+              slackUserId: form.get('slackUserId'),
+              companies: form.getAll('companies'),
+            });
+          }
+          redirect(res, `${basePath}?tab=people&notice=contacts_saved&n=1`);
+          return;
+        }
+
+        if (method === 'POST' && subPath === '/contacts/import') {
+          const form = await readFormBody(req, 256 * 1024);
+          const bulkText = form.get('bulkText') ?? '';
+          const defaultCompany = form.get('defaultCompany');
+          const count = await bulkImportContacts(db, bulkText, defaultCompany);
+          redirect(res, `${basePath}?tab=people&notice=contacts_saved&n=${count}`);
+          return;
+        }
+
+        if (method === 'POST' && subPath === '/contacts/delete') {
+          const form = await readFormBody(req);
+          const id = Number(form.get('id'));
+          if (Number.isInteger(id) && id > 0) await deleteContact(db, id);
+          redirect(res, `${basePath}?tab=people`);
+          return;
+        }
+
+        /* ------------------------------------------------ MCP personal tokens */
+        if (method === 'POST' && subPath === '/mcp/tokens/create') {
+          const form = await readFormBody(req);
+          const label = (form.get('label') ?? 'Claude').trim();
+          const created = await createMcpToken(db, {
+            label,
+            userEmail: sessionUser.email,
+            slackUserId: sessionUser.slackUserId ?? null,
+          });
+          redirect(
+            res,
+            `${basePath}?tab=connect&notice=token_created&newToken=${encodeURIComponent(created.token)}`,
+          );
+          return;
+        }
+
+        if (method === 'POST' && subPath === '/mcp/tokens/revoke') {
+          const form = await readFormBody(req);
+          const id = Number(form.get('id'));
+          if (Number.isInteger(id) && id > 0) await revokeMcpToken(db, id);
+          redirect(res, `${basePath}?tab=connect`);
+          return;
+        }
+
+        /* ------------------------------------------------ AI settings */
         if (method === 'POST' && subPath === '/ai/settings') {
           const form = await readFormBody(req);
           const provider = form.get('provider') === 'openrouter' ? 'openrouter' : 'gemini';
@@ -497,7 +1276,6 @@ export function createHttpHandler(deps: {
             db,
             {
               provider,
-              // Empty string is meaningful: it means "auto-pick the cheapest capable model".
               textModel: (form.get('textModel') ?? '').trim(),
               visionModel: (form.get('visionModel') ?? '').trim(),
               audioModel: (form.get('audioModel') ?? '').trim(),
@@ -508,23 +1286,6 @@ export function createHttpHandler(deps: {
           );
           deps.ai?.invalidateSettings();
           redirect(res, `${basePath}?tab=ai`);
-          return;
-        }
-
-        if (method === 'POST' && subPath === '/people/leave') {
-          const form = await readFormBody(req);
-          const userId = form.get('userId')?.trim() ?? '';
-          const clear = form.get('clear') === '1';
-          const untilDate = form.get('untilDate')?.trim() ?? '';
-
-          if (userId) {
-            if (clear || !untilDate) {
-              await setPersonOnLeaveUntil(db, userId, null);
-            } else if (isValidIsoDate(untilDate)) {
-              await setPersonOnLeaveUntil(db, userId, untilDate);
-            }
-          }
-          redirect(res, `${basePath}?tab=people`);
           return;
         }
       }
@@ -547,15 +1308,17 @@ export function createHttpHandler(deps: {
   };
 }
 
-export function startHttpServer(deps: {
-  config: AppConfig;
-  db: SqlExecutor;
-  slack: PulseSlackClient;
-  listRepo: SlackListRepo;
-  ai?: AiRouter;
-  socketHealth?: SocketHealthState;
-}): Promise<http.Server> {
+export function startHttpServer(deps: HttpHandlerDeps): Promise<http.Server> {
   const server = http.createServer(createHttpHandler(deps));
+  attachVoiceWebSocketServer(server, {
+    config: deps.config,
+    db: deps.db,
+    slack: deps.slack,
+    listRepo: deps.listRepo,
+    ai: deps.ai,
+    proofPipeline: deps.proofPipeline,
+    allowUnauthenticatedPreview: deps.allowPreviewAutoLogin,
+  });
   return new Promise((resolve, reject) => {
     server.once('error', reject);
     server.listen(deps.config.PORT, '0.0.0.0', () => {

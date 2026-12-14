@@ -1,18 +1,9 @@
 /**
- * Local dashboard preview — look at the UI without Slack, Neon or any credentials.
+ * Local dashboard preview — look at the UI without Slack or Neon.
  *
  *   npm run dashboard:preview
- *
- * Boots an in-memory Postgres (PGlite), runs every migration, seeds a plausible week
- * of activity, and serves the real dashboard on http://localhost:4000. Opening `/`
- * redirects to a freshly signed link, so there is no token to copy.
- *
- * Nothing here touches the network: the Slack client is a stub that logs instead of
- * posting, so the Approve / Send back / leave buttons work end to end against the fake
- * database. The data is thrown away when the process stops.
- *
- * This is a development tool. It is not wired into `npm start` and never runs on Render.
  */
+import 'dotenv/config';
 import http from 'node:http';
 import { PGlite } from '@electric-sql/pglite';
 import { AiRouter } from '../ai/router.js';
@@ -20,16 +11,19 @@ import type { AppConfig } from '../config/env.js';
 import { runMigrations } from '../db/migrate.js';
 import type { QueryResult, SqlExecutor } from '../db/pool.js';
 import { openBlockedEpisode, claimBlockedCheckin } from '../db/repositories/blocked.js';
+import { upsertContact } from '../db/repositories/contacts.js';
 import { claimNudgeRung, recordNudgeDelivery } from '../db/repositories/nudges.js';
 import { upsertPeople } from '../db/repositories/people.js';
 import { insertProof } from '../db/repositories/proofs.js';
+import { createRecurringRule } from '../db/repositories/recurring.js';
 import { upsertTasks } from '../db/repositories/tasks.js';
 import { finishSweepRun, recordAppEvent, startSweepRun } from '../db/repositories/telemetry.js';
 import { appendVerdict } from '../db/repositories/verdicts.js';
 import { addCalendarDays, getLocalParts } from '../engine/dates.js';
+import { ProofPipeline } from '../proof/pipeline.js';
 import { PulseSlackClient } from '../slack/client.js';
 import type { SlackListRepo } from '../slack/list-repo.js';
-import { signDashboardToken } from '../web/auth.js';
+import { attachVoiceWebSocketServer } from '../voice/live-proxy.js';
 import { createHttpHandler } from '../web/server.js';
 
 const PORT = Number(process.env.PREVIEW_PORT ?? 4000);
@@ -70,19 +64,28 @@ function previewConfig(): AppConfig {
     PULSE_CHANNEL_ID: 'C_PROJECTS',
     PULSE_FALLBACK_ADMIN_ID: undefined,
     RUNG4_POST_TO_CHANNEL: true,
+    TEST_ONLY_USER_ID: undefined,
     DATABASE_URL: 'pglite://memory',
     DATABASE_URL_UNPOOLED: undefined,
     AI_PROVIDER: 'gemini',
     AI_PDF_ENGINE: 'auto',
-    GEMINI_API_KEY: 'preview-key',
+    GEMINI_API_KEY: process.env.GEMINI_API_KEY || undefined,
     GEMINI_MODEL_CHEAP: 'gemini-3.1-flash-lite',
     GEMINI_MODEL_CAPABLE: 'gemini-3.8-flash',
+    GEMINI_LIVE_MODEL: 'gemini-3.8-live',
+    GEMINI_VOICE: 'Puck',
     GEMINI_MAX_OUTPUT_TOKENS: 350,
     OPENROUTER_API_KEY: undefined,
     OPENROUTER_MODEL_CHEAP: '',
     OPENROUTER_MODEL_VISION: '',
     OPENROUTER_MODEL_AUDIO: '',
     DASHBOARD_SECRET: 'preview-dashboard-secret-at-least-16-chars',
+    GOOGLE_CLIENT_ID: undefined,
+    GOOGLE_CLIENT_SECRET: undefined,
+    ALLOWED_EMAIL_DOMAINS: 'fracture.co,fcpathway.com,esquire.com',
+    ALLOWED_EMAILS: '',
+    allowedEmailDomains: ['fracture.co', 'fcpathway.com', 'esquire.com'],
+    allowedEmails: [],
     TZ,
     DRY_RUN: true,
     SWEEP_CRON: '*/15 * * * *',
@@ -104,13 +107,64 @@ async function seed(db: SqlExecutor): Promise<void> {
   const day = (offset: number): string => addCalendarDays(today, offset);
 
   await upsertPeople(db, [
-    { slackUserId: 'U_SARAH', displayName: 'Sarah', realName: 'Sarah Ali' },
-    { slackUserId: 'U_OMAR', displayName: 'Omar', realName: 'Omar Haddad' },
-    { slackUserId: 'U_LAYLA', displayName: 'Layla', realName: 'Layla Nasser' },
-    { slackUserId: 'U_MANAGER', displayName: 'Imran', realName: 'Imran Qureshi' },
+    {
+      slackUserId: 'U_SARAH',
+      displayName: 'Sarah',
+      realName: 'Sarah Ali',
+      email: 'sarah@fcpathway.com',
+      companies: ['FCB Academy UAE', 'Fracture'],
+      roleTitle: 'Partnerships Lead',
+    },
+    {
+      slackUserId: 'U_OMAR',
+      displayName: 'Omar',
+      realName: 'Omar Haddad',
+      email: 'omar@esquire.com',
+      companies: ['Esquire', 'Fracture'],
+      roleTitle: 'Operations Manager',
+    },
+    {
+      slackUserId: 'U_LAYLA',
+      displayName: 'Layla',
+      realName: 'Layla Nasser',
+      email: 'layla@fracture.co',
+      companies: ['FCB Academy UAE', 'Esquire', 'Fracture'],
+      roleTitle: 'Creative Director',
+    },
+    {
+      slackUserId: 'U_MANAGER',
+      displayName: 'Manav Mehta',
+      realName: 'Manav Mehta',
+      email: 'manav@fracture.co',
+      companies: ['FCB Academy UAE', 'Esquire', 'Fracture'],
+      roleTitle: 'Managing Partner',
+    },
   ]);
 
-  // Layla is away, so the scheduler should be leaving her alone.
+  await upsertContact(db, {
+    name: 'Sarah Ali',
+    email: 'sarah@fcpathway.com',
+    phone: '+971 50 555 0101',
+    roleTitle: 'Partnerships Lead',
+    companies: ['FCB Academy UAE', 'Fracture'],
+    slackUserId: 'U_SARAH',
+  });
+  await upsertContact(db, {
+    name: 'Omar Haddad',
+    email: 'omar@esquire.com',
+    phone: '+971 50 555 0202',
+    roleTitle: 'Operations Manager',
+    companies: ['Esquire', 'Fracture'],
+    slackUserId: 'U_OMAR',
+  });
+  await upsertContact(db, {
+    name: 'Rami Khoury',
+    email: 'rami@emirates-partners.ae',
+    phone: '+971 52 555 0303',
+    roleTitle: 'External Brand Sponsor',
+    companies: ['FCB Academy UAE'],
+  });
+
   await db.query(`UPDATE people SET on_leave_until = $1 WHERE slack_user_id = 'U_LAYLA'`, [
     day(5),
   ]);
@@ -118,59 +172,74 @@ async function seed(db: SqlExecutor): Promise<void> {
   const tasks = [
     {
       slackItemId: 'Rec_OVERDUE',
-      title: 'Draft the Q4 compliance summary',
+      title: 'Research and compile 30 sponsorship leads for FCB Academy UAE',
       ownerSlackId: 'U_SARAH',
-      dueDate: day(-4),
+      dueDate: day(-2),
       status: 'In progress' as const,
-      doneWhen: 'In the shared drive, covering the three agreed sections',
+      company: 'FCB Academy UAE',
+      priority: 'urgent' as const,
+      description: 'Focus on UAE sports, automotive, F&B, and banking sponsors for the 2027 season.',
+      subtasks: [
+        { id: 's1', title: 'Identify 30 target brands', done: true },
+        { id: 's2', title: 'Find Marketing Director contacts', done: false },
+        { id: 's3', title: 'Draft sponsorship tier recommendations', done: false },
+      ],
+      doneWhen: 'Shared Google Sheet with 30 verified contacts, decision-maker emails, and sponsorship tiers',
     },
     {
       slackItemId: 'Rec_DUE_TODAY',
-      title: 'Ship the pricing page redesign',
+      title: 'Ship Esquire Q1 brand partnership deck',
       ownerSlackId: 'U_OMAR',
       dueDate: today,
       status: 'In progress' as const,
-      doneWhen: 'Live on staging, all three tiers visible',
+      company: 'Esquire',
+      priority: 'high' as const,
+      description: 'Update commercial slides and Q1 media kit pricing.',
+      subtasks: [
+        { id: 's4', title: 'Update audience metrics', done: true },
+        { id: 's5', title: 'Export final PDF', done: false },
+      ],
+      doneWhen: 'PDF deck link uploaded and pricing tiers verified',
     },
     {
       slackItemId: 'Rec_SUBMITTED',
-      title: 'Vendor security questionnaire',
+      title: 'Fracture client onboarding checklist & NDA',
       ownerSlackId: 'U_OMAR',
-      dueDate: day(-1),
+      dueDate: day(1),
       status: 'Submitted' as const,
-      doneWhen: 'All 40 questions answered and the PDF signed',
+      company: 'Fracture',
+      priority: 'normal' as const,
+      doneWhen: 'All 12 onboarding items checked and signed NDA attached',
     },
     {
       slackItemId: 'Rec_BLOCKED',
-      title: 'Finish the vendor review',
+      title: 'Finalize FCB Academy UAE stadium signage vendor contract',
       ownerSlackId: 'U_SARAH',
-      dueDate: day(-9),
+      dueDate: day(3),
       status: 'Blocked' as const,
-      doneWhen: 'Signed copy in the shared drive',
+      company: 'FCB Academy UAE',
+      priority: 'high' as const,
+      doneWhen: 'Signed vendor agreement PDF in Drive',
     },
     {
       slackItemId: 'Rec_UPCOMING',
-      title: 'Prep the board deck',
+      title: 'Design Fracture & Esquire joint showcase invite',
       ownerSlackId: 'U_LAYLA',
       dueDate: day(6),
       status: 'Not started' as const,
-      doneWhen: 'Deck shared with the board channel',
+      company: 'Fracture',
+      priority: 'normal' as const,
+      doneWhen: 'Figma link with mobile + desktop invite variations',
     },
     {
       slackItemId: 'Rec_DONE_1',
-      title: 'Fix the login redirect bug',
+      title: 'Publish Esquire winter campaign landing page',
       ownerSlackId: 'U_OMAR',
-      dueDate: day(-6),
+      dueDate: day(-5),
       status: 'Done' as const,
-      doneWhen: 'PR merged to main',
-    },
-    {
-      slackItemId: 'Rec_DONE_2',
-      title: 'Rotate the staging credentials',
-      ownerSlackId: 'U_SARAH',
-      dueDate: day(-8),
-      status: 'Done' as const,
-      doneWhen: 'New values in the vault, old ones revoked',
+      company: 'Esquire',
+      priority: 'normal' as const,
+      doneWhen: 'Live URL returning 200 with sign-up form',
     },
   ];
 
@@ -185,15 +254,24 @@ async function seed(db: SqlExecutor): Promise<void> {
     })),
   );
 
-  // Nudges already sent, so the board shows real rungs and counts.
+  await createRecurringRule(db, {
+    slackListId: LIST_ID,
+    title: 'Weekly FCB Academy UAE sponsorship pipeline update',
+    ownerSlackId: 'U_SARAH',
+    doneWhen: 'Updated tracker link with new calls & replies',
+    company: 'FCB Academy UAE',
+    priority: 'high',
+    cadence: 'weekly',
+    dayOfWeek: 0,
+    createdBy: 'U_MANAGER',
+  });
+
   const sentNudges: Array<[string, 1 | 2 | 3 | 4, string]> = [
-    ['Rec_OVERDUE', 1, day(-4)],
-    ['Rec_OVERDUE', 2, day(-4)],
-    ['Rec_OVERDUE', 3, day(-4)],
-    ['Rec_OVERDUE', 4, day(-4)],
+    ['Rec_OVERDUE', 1, day(-2)],
+    ['Rec_OVERDUE', 2, day(-2)],
+    ['Rec_OVERDUE', 3, day(-2)],
     ['Rec_DUE_TODAY', 1, today],
     ['Rec_DUE_TODAY', 2, today],
-    ['Rec_SUBMITTED', 1, day(-1)],
   ];
   for (const [taskId, rung, dueDate] of sentNudges) {
     const claimed = await claimNudgeRung(db, { taskId, rung, dueDateSnapshot: dueDate, dryRun: false });
@@ -208,10 +286,9 @@ async function seed(db: SqlExecutor): Promise<void> {
     }
   }
 
-  // A blocked stretch that has already had two check-ins and been raised.
   await openBlockedEpisode(db, {
     taskId: 'Rec_BLOCKED',
-    reason: 'Waiting on the vendor to send the signed copy',
+    reason: 'Waiting on vendor legal redlines',
     blockedBy: 'U_SARAH',
     nextCheckinDate: day(-1),
   });
@@ -221,32 +298,21 @@ async function seed(db: SqlExecutor): Promise<void> {
   const episodeId = Number(ep.rows[0]?.id);
   if (episodeId) {
     await db.query(`UPDATE blocked_episodes SET blocked_at = $1 WHERE id = $2`, [
-      `${day(-8)}T06:00:00Z`,
+      `${day(-6)}T06:00:00Z`,
       episodeId,
     ]);
-    await claimBlockedCheckin(db, {
-      episodeId,
-      todayIso: day(-1),
-      nextCheckinDate: day(-1),
-    });
     await claimBlockedCheckin(db, { episodeId, todayIso: day(-1), nextCheckinDate: day(3) });
-    await db.query(`UPDATE blocked_episodes SET manager_notified_at = NOW() WHERE id = $1`, [
-      episodeId,
-    ]);
   }
 
-  // --- Proof + verdict history, so the review queue, audit log and history fill up ---
-
-  // 1. Waiting on a human: AI read it and was not convinced.
   const pendingProof = await insertProof(db, {
     taskId: 'Rec_SUBMITTED',
     kind: 'file',
     slackFileId: 'F_PREVIEW_PDF',
     sha256: 'b94d27b9934d3e08a52e52d7da7dabfac484efe37a5380ee9088f7ace2efcde9',
-    originalFilename: 'vendor-questionnaire.pdf',
+    originalFilename: 'fracture-nda-checklist.pdf',
     mimeType: 'application/pdf',
-    fileSizeBytes: 486_201,
-    note: 'Everything except question 38, still chasing legal on that one.',
+    fileSizeBytes: 312_000,
+    note: '11 of 12 checked, legal sign-off pending on final clause.',
     submittedBy: 'U_OMAR',
   });
   await appendVerdict(db, {
@@ -255,106 +321,28 @@ async function seed(db: SqlExecutor): Promise<void> {
     tier: 'assisted',
     outcome: 'needs_review',
     meetsCriteria: 'partially',
-    confidence: 0.62,
+    confidence: 0.65,
     model: 'gemini-3.8-flash',
-    summary:
-      'A 12-page completed vendor questionnaire with 39 of 40 questions answered. The signature block on the final page is filled in and dated. Question 38, on sub-processor locations, is left blank.',
-    reasoning: 'Counted answered fields against the stated criterion of all 40 questions.',
-    missing: 'Question 38 (sub-processor locations) is unanswered.',
-    tokensIn: 4820,
-    tokensOut: 96,
-    estimatedCostUsd: 0.004_02,
+    summary: 'Onboarding PDF shows 11 of 12 items checked; final NDA countersignature is blank.',
+    reasoning: 'Checked document completeness against Done when.',
+    missing: 'Countersigned NDA signature block.',
+    tokensIn: 2100,
+    tokensOut: 64,
+    estimatedCostUsd: 0.0018,
   });
 
-  // 2. Closed mechanically: a merged PR needs no model at all.
-  const prProof = await insertProof(db, {
-    taskId: 'Rec_DONE_1',
-    kind: 'link',
-    url: 'https://github.com/acme/pulse/pull/412',
-    submittedBy: 'U_OMAR',
-  });
-  await appendVerdict(db, {
-    proofId: prProof.id,
-    taskId: 'Rec_DONE_1',
-    tier: 'machine',
-    outcome: 'approved',
-    meetsCriteria: 'yes',
-    confidence: 1,
-    summary: 'GitHub PR #412 ("Fix login redirect loop") in acme/pulse is merged.',
-    reasoning: 'Mechanical GitHub PR check confirmed merged=true.',
+  const runId = await startSweepRun(db, true);
+  await finishSweepRun(db, runId, {
+    status: 'ok',
+    tasksSeen: tasks.length,
+    nudgesSent: 2,
+    errorCount: 0,
   });
 
-  // 3. Closed by the model after reading the page behind the link.
-  const linkProof = await insertProof(db, {
-    taskId: 'Rec_DONE_2',
-    kind: 'link',
-    url: 'https://vault.internal.example.com/staging/rotated',
-    note: 'Rotated both keys, old pair revoked at 14:20.',
-    submittedBy: 'U_SARAH',
-  });
-  await appendVerdict(db, {
-    proofId: linkProof.id,
-    taskId: 'Rec_DONE_2',
-    tier: 'assisted',
-    outcome: 'approved',
-    meetsCriteria: 'yes',
-    confidence: 0.88,
-    model: 'gemini-3.1-flash-lite',
-    summary:
-      'The vault page lists two staging credentials created today and shows the previous pair as revoked. Both halves of the criterion are visible on the page.',
-    reasoning: 'Page content names the new values and marks the old ones revoked.',
-    tokensIn: 1340,
-    tokensOut: 72,
-    estimatedCostUsd: 0.000_44,
-  });
-
-  // 4. Nothing checkable: logged as self-declared, flagged unverified.
-  const declaredProof = await insertProof(db, {
-    taskId: 'Rec_OVERDUE',
-    kind: 'declared',
-    note: 'Mostly written, needs a proofread before I share it.',
-    submittedBy: 'U_SARAH',
-  });
-  await appendVerdict(db, {
-    proofId: declaredProof.id,
-    taskId: 'Rec_OVERDUE',
-    tier: 'declared',
-    outcome: 'unverified',
-    meetsCriteria: 'cannot_tell',
-    confidence: 0,
-    summary: 'Submitter self-declared progress with a note. No link or file attached.',
-    reasoning: 'Nothing mechanically or visually verifiable submitted.',
-    missing: 'Supporting link or file.',
-  });
-
-  // Telemetry, for the Health tab.
-  for (let i = 6; i >= 1; i -= 1) {
-    const runId = await startSweepRun(db, true);
-    await finishSweepRun(db, runId, {
-      status: i === 4 ? 'error' : 'ok',
-      tasksSeen: tasks.length,
-      nudgesSent: i === 1 ? 2 : 0,
-      errorCount: i === 4 ? 1 : 0,
-      errorMessage: i === 4 ? 'slackLists.items.list failed: ratelimited' : null,
-    });
-  }
-
-  await recordAppEvent(db, {
-    level: 'warn',
-    category: 'slack_rate_limit',
-    message: 'Rate limited on chat.postMessage; backing off 1250ms',
-    meta: { operationName: 'chat.postMessage', attempt: 1 },
-  });
   await recordAppEvent(db, {
     level: 'info',
     category: 'slack_outbound_dry_run',
     message: 'DRY_RUN skipped chat.postMessage to U_SARAH',
-    meta: { kind: 'dm', target: 'U_SARAH' },
-  });
-  await recordAppEvent(db, {
-    level: 'error',
-    category: 'sweep',
-    message: 'Sweep failed: slackLists.items.list failed: ratelimited',
   });
 }
 
@@ -364,12 +352,8 @@ async function main(): Promise<void> {
   const db = wrapPGlite(pg);
   await runMigrations(db);
   await seed(db);
-  console.info('[preview] migrations applied and demo data seeded');
 
   const config = previewConfig();
-
-  // Stub Slack: logs instead of posting, so the dashboard's write actions work
-  // without a workspace and without touching the network.
   const stubWeb = {
     conversations: {
       open: async ({ users }: { users: string }) => ({ ok: true, channel: { id: `D_${users}` } }),
@@ -383,7 +367,6 @@ async function main(): Promise<void> {
     },
   };
   const slack = new PulseSlackClient(stubWeb as never, { dryRun: false, staggerMs: 0, db });
-
   const stubListRepo = {
     updateTaskCells: async (_listId: string, rowId: string, patch: Record<string, unknown>) => {
       console.info(`[preview][list] would update ${rowId}:`, patch);
@@ -395,69 +378,115 @@ async function main(): Promise<void> {
     },
   } as unknown as SlackListRepo;
 
-  // No OpenRouter key in the preview, so the catalog is deliberately unreachable —
-  // the AI tab should degrade to the Gemini options rather than erroring.
   const realAi = new AiRouter({
     config,
     db,
     fetchImpl: async () => {
-      throw new Error('preview mode: OpenRouter catalog not fetched');
+      throw new Error('preview mode: OpenRouter catalog offline');
     },
   });
 
-  // Drafting and transcription are answered locally so the composer can be tried with
-  // no key and no network. Everything else (settings, model list) is the real router.
   const previewToday = getLocalParts(new Date(), TZ).dateIso;
   const dayFromNow = (offset: number): string => addCalendarDays(previewToday, offset);
+
+  function parseOfflinePreviewDraft(promptText: string) {
+    const rawReq = promptText.replace(/^Draft tasks from this request:\s*/i, '').trim();
+    const lower = rawReq.toLowerCase();
+    const knownNames = ['Manav Mehta', 'Manav', 'Sarah', 'Omar', 'Layla'];
+    const ownerHint = knownNames.find((n) => new RegExp(`\\b${n.toLowerCase()}\\b`).test(lower)) ?? '';
+    const company = /fcb|academy|bayern|fcpathway/.test(lower)
+      ? 'FCB Academy UAE'
+      : /esquire/.test(lower)
+        ? 'Esquire'
+        : /fracture/.test(lower)
+          ? 'Fracture'
+          : '';
+    const isShort = rawReq.length < 110;
+    const isLeads = /\blead|\bsponsor|\bcontact/.test(lower);
+    const title = isShort && isLeads
+      ? `Research and compile 30 qualified sponsorship leads${company ? ` for ${company}` : ''}`
+      : rawReq.slice(0, 120) || 'Follow up on delegated deliverable';
+
+    return {
+      tasks: [
+        {
+          title,
+          owner_hint: ownerHint === 'Manav' ? 'Manav Mehta' : ownerHint,
+          due_date: dayFromNow(3),
+          company,
+          priority: /\burgent|\basap/i.test(lower) ? 'urgent' : 'high',
+          description: isShort
+            ? `Elaborated from "${rawReq}": cover target UAE brands, decision-maker roles, verified emails/LinkedIn URLs, and suggested tier fit.`
+            : rawReq,
+          subtasks: isShort
+            ? [
+                'Shortlist 30 target companies & decision-makers',
+                'Verify emails and LinkedIn contact profiles',
+                'Categorize by tier/fit and share tracker link',
+              ]
+            : [],
+          was_elaborated: isShort,
+          done_when: isLeads
+            ? `Shared spreadsheet with 30 verified leads, roles, emails, and recommended next steps`
+            : `Link or document proving "${title}" is complete`,
+          confidence: ownerHint ? 0.94 : 0.72,
+        },
+      ],
+    };
+  }
+
   const ai = Object.create(realAi) as AiRouter;
-  ai.run = (async (capability: string, request: { schemaName: string }) => {
-    await new Promise((r) => setTimeout(r, 900));
+  Object.defineProperty(ai, 'configured', { get: () => true });
+  ai.run = (async (capability: string, request: { schemaName: string; prompt: string }) => {
+    if (realAi.configured && process.env.PREVIEW_OFFLINE !== '1') {
+      try {
+        return await realAi.run(capability as never, request as never);
+      } catch (err) {
+        console.warn(
+          '[preview][ai] live Gemini call failed, falling back to local parser:',
+          err instanceof Error ? err.message : String(err),
+        );
+      }
+    }
+
+    await new Promise((r) => setTimeout(r, 250));
     if (request.schemaName === 'transcript') {
       return {
+        data: { transcript: 'Manav needs to find sponsorship leads for FCB Academy UAE by Thursday.' },
+        provider: 'gemini',
+        model: `preview-${capability}`,
+        tokensIn: 900,
+        tokensOut: 40,
+        estimatedCostUsd: 0.0005,
+      };
+    }
+    if (request.schemaName === 'proof_assessment') {
+      return {
         data: {
-          transcript:
-            'Sarah needs to finish the vendor review by Thursday. Omar should prepare the board deck for the fifth, and Layla books the venue for the offsite before the end of next week.',
+          summary: 'Preview verification saw the attached proof against the criteria.',
+          meets_criteria: 'yes',
+          confidence: 0.91,
+          evidence: 'Uploaded document covers requested items.',
+          missing: '',
         },
         provider: 'gemini',
         model: `preview-${capability}`,
-        tokensIn: 1800,
-        tokensOut: 60,
-        estimatedCostUsd: 0.0015,
+        tokensIn: 600,
+        tokensOut: 50,
+        estimatedCostUsd: 0.0004,
       };
     }
     return {
-      data: {
-        tasks: [
-          {
-            title: 'Finish the vendor review',
-            owner_hint: 'Sarah',
-            due_date: dayFromNow(3),
-            done_when: 'A link to the completed vendor review document in the shared drive',
-            confidence: 0.93,
-          },
-          {
-            title: 'Prepare the board deck',
-            owner_hint: 'Omar',
-            due_date: dayFromNow(5),
-            done_when: 'The board deck file attached, covering Q4 results and next quarter plan',
-            confidence: 0.88,
-          },
-          {
-            title: 'Book the venue for the offsite',
-            owner_hint: 'Priya',
-            due_date: '',
-            done_when: 'A screenshot of the venue booking confirmation',
-            confidence: 0.45,
-          },
-        ],
-      },
+      data: parseOfflinePreviewDraft(request.prompt),
       provider: 'gemini',
       model: `preview-${capability}`,
       tokensIn: 420,
-      tokensOut: 310,
-      estimatedCostUsd: 0.0009,
+      tokensOut: 280,
+      estimatedCostUsd: 0.0008,
     };
   }) as unknown as AiRouter['run'];
+
+  const proofPipeline = new ProofPipeline({ config, db, slack, listRepo: stubListRepo, ai });
 
   const handler = createHttpHandler({
     config,
@@ -465,6 +494,8 @@ async function main(): Promise<void> {
     slack,
     listRepo: stubListRepo,
     ai,
+    proofPipeline,
+    allowPreviewAutoLogin: true,
     socketHealth: {
       connected: true,
       lastConnectedAt: new Date(),
@@ -473,23 +504,20 @@ async function main(): Promise<void> {
     },
   });
 
-  const server = http.createServer((req, res) => {
-    // Convenience for the preview only: '/' mints a fresh signed link, so there is no
-    // token to copy by hand. The real service has no such route.
-    if ((req.url ?? '/') === '/') {
-      const token = signDashboardToken(config.DASHBOARD_SECRET);
-      res.writeHead(302, { Location: `/d/${token}?tab=home` });
-      res.end();
-      return;
-    }
-    void handler(req, res);
+  const server = http.createServer((req, res) => void handler(req, res));
+  attachVoiceWebSocketServer(server, {
+    config,
+    db,
+    slack,
+    listRepo: stubListRepo,
+    ai,
+    proofPipeline,
+    allowUnauthenticatedPreview: true,
   });
 
   server.listen(PORT, '127.0.0.1', () => {
-    const token = signDashboardToken(config.DASHBOARD_SECRET);
-    console.info(`\n[preview] dashboard ready: http://localhost:${PORT}/`);
-    console.info(`[preview] direct link:      http://localhost:${PORT}/d/${token}?tab=board`);
-    console.info('[preview] data is in memory and disappears when you stop this (Ctrl+C).\n');
+    console.info(`\n[preview] Project Pulse ready: http://localhost:${PORT}/`);
+    console.info('[preview] Auto-signs into /app?tab=home (in-memory DB).\n');
   });
 
   const shutdown = async (): Promise<void> => {

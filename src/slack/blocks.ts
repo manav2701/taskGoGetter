@@ -27,6 +27,10 @@ const RUNG_INTROS: Record<EscalationRung, string> = {
   4: 'Escalation notice — this task is 3+ days overdue and has been flagged for review:',
 };
 
+function companyPrefix(task: TaskRecord): string {
+  return task.company ? `[${task.company}] ` : '';
+}
+
 export function buildNudgeDmBlocks(task: TaskRecord, rung: EscalationRung): KnownBlock[] {
   const payloadValue = JSON.stringify({
     taskId: task.slackItemId,
@@ -36,20 +40,21 @@ export function buildNudgeDmBlocks(task: TaskRecord, rung: EscalationRung): Know
 
   const dueText = task.dueDate ?? 'No due date';
   const doneWhenText = task.doneWhen || '_No definition of done set_';
+  const priText = task.priority && task.priority !== 'normal' ? ` · Priority: *${task.priority.toUpperCase()}*` : '';
 
   return [
     {
       type: 'section',
       text: {
         type: 'mrkdwn',
-        text: `${RUNG_INTROS[rung]}\n\n*${task.title}*`,
+        text: `${RUNG_INTROS[rung]}\n\n*${companyPrefix(task)}${task.title}*`,
       },
     },
     {
       type: 'section',
       fields: [
         { type: 'mrkdwn', text: `*Due:*\n${dueText}` },
-        { type: 'mrkdwn', text: `*Status:*\n${task.status}` },
+        { type: 'mrkdwn', text: `*Status:*\n${task.status}${priText}` },
       ],
     },
     {
@@ -101,7 +106,7 @@ export function buildRung4ChannelBlocks(task: TaskRecord): KnownBlock[] {
       type: 'section',
       text: {
         type: 'mrkdwn',
-        text: `:warning: *Overdue task (3+ days past due)*\n*Task:* ${task.title}\n*Owner:* ${ownerMention} · *Due:* ${task.dueDate ?? 'N/A'} · *Status:* ${task.status}`,
+        text: `:warning: *Overdue task (3+ days past due)*\n*Task:* ${companyPrefix(task)}${task.title}\n*Owner:* ${ownerMention} · *Due:* ${task.dueDate ?? 'N/A'} · *Status:* ${task.status}`,
       },
     },
     {
@@ -119,7 +124,7 @@ export function buildRung4ChannelBlocks(task: TaskRecord): KnownBlock[] {
 export function buildRung4ManagerSummaryBlocks(tasks: TaskRecord[]): KnownBlock[] {
   const lines = tasks.map(
     (t) =>
-      `• *${t.title}* — ${t.ownerSlackId ? `<@${t.ownerSlackId}>` : 'Unassigned'} (due ${t.dueDate ?? 'N/A'})`,
+      `• *${companyPrefix(t)}${t.title}* — ${t.ownerSlackId ? `<@${t.ownerSlackId}>` : 'Unassigned'} (due ${t.dueDate ?? 'N/A'})`,
   );
 
   return [
@@ -155,7 +160,7 @@ export function buildProofModal(input: {
         type: 'section',
         text: {
           type: 'mrkdwn',
-          text: `*Task:* ${input.task.title}\n*Done when:* ${input.task.doneWhen || 'Not specified'}`,
+          text: `*Task:* ${companyPrefix(input.task)}${input.task.title}\n*Done when:* ${input.task.doneWhen || 'Not specified'}`,
         },
       },
       {
@@ -228,13 +233,6 @@ export function buildProofModal(input: {
   };
 }
 
-/**
- * The "still stuck?" check-in for a blocked task.
- *
- * Deliberately not a reminder and not a telling-off: it asks a question and makes the
- * three honest answers one tap each. Nothing here implies the owner is at fault, which
- * is the rule that decides whether a tool like this gets muted.
- */
 export function buildBlockedCheckinBlocks(input: {
   task: TaskRecord;
   reason: string | null;
@@ -248,7 +246,7 @@ export function buildBlockedCheckinBlocks(input: {
   });
 
   const detail = [
-    `*Task:* ${input.task.title}`,
+    `*Task:* ${companyPrefix(input.task)}${input.task.title}`,
     `*Blocked since:* ${input.blockedSinceIso} (${input.workingDaysBlocked} working day${
       input.workingDaysBlocked === 1 ? '' : 's'
     })`,
@@ -296,7 +294,6 @@ export function buildBlockedCheckinBlocks(input: {
   ];
 }
 
-/** Told to the manager once a task has been blocked through several check-ins. */
 export function buildBlockedManagerAlertBlocks(input: {
   task: TaskRecord;
   reason: string | null;
@@ -306,7 +303,7 @@ export function buildBlockedManagerAlertBlocks(input: {
   ownerSlackId: string | null;
 }): KnownBlock[] {
   const lines = [
-    `*Task:* ${input.task.title}`,
+    `*Task:* ${companyPrefix(input.task)}${input.task.title}`,
     input.ownerSlackId ? `*Owner:* <@${input.ownerSlackId}>` : '*Owner:* unassigned',
     `*Blocked since:* ${input.blockedSinceIso} (${input.workingDaysBlocked} working days, ${input.checkinCount} check-ins)`,
     input.reason ? `*Reason given:* ${input.reason}` : null,
@@ -348,7 +345,7 @@ export function buildBlockedModal(input: {
         type: 'section',
         text: {
           type: 'mrkdwn',
-          text: `*Task:* ${input.task.title}`,
+          text: `*Task:* ${companyPrefix(input.task)}${input.task.title}`,
         },
       },
       {
@@ -385,6 +382,7 @@ export function buildAssignConfirmModal(input: {
 
   input.tasks.forEach((task, idx) => {
     const flags: string[] = [];
+    if (task.company) flags.push(`*${task.company}*`);
     if (!task.resolvedOwnerId) {
       flags.push(`:warning: ${task.ownerMatchNote ?? 'Owner needs selection'}`);
     }
@@ -479,12 +477,14 @@ export function buildManagerReviewBlocks(input: {
       ? `<${input.slackFilePermalink}|Slack file>`
       : 'Self-declared (no attachment/link)';
 
+  const submitterRef = input.submittedBy.startsWith('U') ? `<@${input.submittedBy}>` : input.submittedBy;
+
   const blocks: KnownBlock[] = [
     {
       type: 'section',
       text: {
         type: 'mrkdwn',
-        text: `:mag: *Proof review needed*\n*Task:* ${input.task.title}\n*Submitted by:* <@${input.submittedBy}> · *Criteria:* ${input.meetsCriteria} (${Math.round(input.confidence * 100)}% confidence)`,
+        text: `:mag: *Proof review needed*\n*Task:* ${companyPrefix(input.task)}${input.task.title}\n*Submitted by:* ${submitterRef} · *Criteria:* ${input.meetsCriteria} (${Math.round(input.confidence * 100)}% confidence)`,
       },
     },
     {
@@ -551,7 +551,7 @@ export function buildSendBackModal(input: {
         type: 'section',
         text: {
           type: 'mrkdwn',
-          text: `*Task:* ${input.task.title}\nThis note will be sent directly from you to <@${input.task.ownerSlackId ?? ''}> and the task status will revert to *In progress*.`,
+          text: `*Task:* ${companyPrefix(input.task)}${input.task.title}\nThis note will be sent directly from you to <@${input.task.ownerSlackId ?? ''}> and the task status will revert to *In progress*.`,
         },
       },
       {

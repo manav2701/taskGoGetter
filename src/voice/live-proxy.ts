@@ -1,0 +1,302 @@
+import type { Server as HttpServer, IncomingMessage } from 'node:http';
+import type { Duplex } from 'node:stream';
+import WebSocket, { WebSocketServer } from 'ws';
+import type { AiRouter } from '../ai/router.js';
+import type { AppConfig } from '../config/env.js';
+import type { SqlExecutor } from '../db/pool.js';
+import { recordAppEvent } from '../db/repositories/telemetry.js';
+import { getLocalParts } from '../engine/dates.js';
+import type { ProofPipeline } from '../proof/pipeline.js';
+import type { PulseSlackClient } from '../slack/client.js';
+import type { SlackListRepo } from '../slack/list-repo.js';
+import { executePulseTool, getGeminiFunctionDeclarations } from '../tools/pulse-tools.js';
+import type { SessionUser } from '../types/domain.js';
+import { parseCookies, SESSION_COOKIE_NAME, verifySessionCookie } from '../web/auth.js';
+
+const GEMINI_LIVE_WS_HOST =
+  'wss://generativelanguage.googleapis.com/ws/google.ai.generativelanguage.v1beta.GenerativeService.BidiGenerateContent';
+
+function buildVoiceSystemInstruction(user: SessionUser, todayIso: string, tz: string): string {
+  return [
+    `You are Pulse, the spoken executive operations voice assistant for AH Holdings across three companies: FCB Academy UAE, Esquire, and Fracture.`,
+    `You are speaking out loud with ${user.name} (${user.email}). Today in ${tz} is ${todayIso}.`,
+    `CAPABILITIES (call your tools immediately instead of guessing):`,
+    `- Assign & elaborate tasks: call assign_and_elaborate_tasks. When the user gives a short one-liner (like "find sponsorship contacts for FCB Academy"), the tool automatically elaborates it into concrete deliverables, subtasks, and verifiable Done-when criteria, creates it in the Slack List, and notifies the owner.`,
+    `- Query tasks, workload & calendar: call list_tasks, get_calendar_schedule, list_companies_and_contacts, or get_pulse_overview.`,
+    `- Update tasks (status, due date, owner, priority, company, subtasks, comments): call update_task.`,
+    `- Send Slack reminders right now: call send_task_reminder.`,
+    `- Submit proof of work (link or note) or inspect/approve pending reviews: call submit_task_proof, list_review_queue, review_proof.`,
+    `- Note: If the user says they want to upload a screenshot or file as proof, tell them to click the Attach Proof button right inside this voice window (or select the task and attach it), and once uploaded you will receive a message with the result to confirm out loud.`,
+    `VOICE RULES:`,
+    `- Keep every spoken reply concise (1 to 3 short sentences). You are heard, not read.`,
+    `- Act first using tools, then confirm briefly what you did.`,
+    `- Never read long tables or raw IDs aloud; summarize the key names, dates, and companies clearly.`,
+    `- Understand accented or rapid speech charitably; only ask a clarifying question when the owner or company genuinely cannot be resolved.`,
+  ].join('\n');
+}
+
+export interface VoiceProxyDeps {
+  config: AppConfig;
+  db: SqlExecutor;
+  slack: PulseSlackClient;
+  listRepo: SlackListRepo;
+  ai?: AiRouter;
+  proofPipeline?: ProofPipeline;
+  allowUnauthenticatedPreview?: boolean;
+}
+
+export function attachVoiceWebSocketServer(server: HttpServer, deps: VoiceProxyDeps): WebSocketServer {
+  const wss = new WebSocketServer({ noServer: true });
+
+  server.on('upgrade', (req: IncomingMessage, socket: Duplex, head: Buffer) => {
+    const url = new URL(req.url ?? '/', 'http://localhost');
+    if (url.pathname !== '/v1/voice') return;
+
+    const cookies = parseCookies(req);
+    let user = verifySessionCookie(cookies[SESSION_COOKIE_NAME], deps.config.DASHBOARD_SECRET);
+    if (!user && deps.allowUnauthenticatedPreview) {
+      user = {
+        email: 'preview@fracture.co',
+        name: 'Preview Manager',
+        slackUserId: deps.config.PULSE_MANAGER_ID,
+        companies: ['FCB Academy UAE', 'Esquire', 'Fracture'],
+        isManager: true,
+      };
+    }
+
+    if (!user) {
+      socket.write('HTTP/1.1 401 Unauthorized\r\nConnection: close\r\n\r\n');
+      socket.destroy();
+      return;
+    }
+
+    wss.handleUpgrade(req, socket, head, (browserWs) => {
+      handleVoiceSession(browserWs, user!, deps);
+    });
+  });
+
+  return wss;
+}
+
+function sendJsonToBrowser(ws: WebSocket, payload: Record<string, unknown>): void {
+  if (ws.readyState === WebSocket.OPEN) {
+    ws.send(JSON.stringify(payload));
+  }
+}
+
+function handleVoiceSession(browserWs: WebSocket, user: SessionUser, deps: VoiceProxyDeps): void {
+  const apiKey = deps.config.GEMINI_API_KEY;
+  if (!apiKey) {
+    sendJsonToBrowser(browserWs, {
+      type: 'error',
+      message: 'Live voice requires GEMINI_API_KEY. You can still type requests in the box below.',
+    });
+    browserWs.close(1008, 'GEMINI_API_KEY missing');
+    return;
+  }
+
+  const upstreamUrl = `${GEMINI_LIVE_WS_HOST}?key=${encodeURIComponent(apiKey)}`;
+  const geminiWs = new WebSocket(upstreamUrl);
+  let closed = false;
+
+  const closeBoth = (): void => {
+    if (closed) return;
+    closed = true;
+    try {
+      if (geminiWs.readyState === WebSocket.OPEN || geminiWs.readyState === WebSocket.CONNECTING) {
+        geminiWs.close();
+      }
+    } catch {
+      /* ignore */
+    }
+    try {
+      if (browserWs.readyState === WebSocket.OPEN || browserWs.readyState === WebSocket.CONNECTING) {
+        browserWs.close();
+      }
+    } catch {
+      /* ignore */
+    }
+  };
+
+  geminiWs.on('open', () => {
+    const todayIso = getLocalParts(new Date(), deps.config.TZ).dateIso;
+    const setupPayload = {
+      setup: {
+        model: `models/${deps.config.GEMINI_LIVE_MODEL}`,
+        generationConfig: {
+          responseModalities: ['AUDIO'],
+          speechConfig: {
+            voiceConfig: {
+              prebuiltVoiceConfig: { voiceName: deps.config.GEMINI_VOICE },
+            },
+          },
+        },
+        systemInstruction: {
+          parts: [{ text: buildVoiceSystemInstruction(user, todayIso, deps.config.TZ) }],
+        },
+        tools: [{ functionDeclarations: getGeminiFunctionDeclarations() }],
+        inputAudioTranscription: {},
+        outputAudioTranscription: {},
+      },
+    };
+    geminiWs.send(JSON.stringify(setupPayload));
+  });
+
+  geminiWs.on('error', (err) => {
+    void recordAppEvent(deps.db, {
+      level: 'warn',
+      category: 'voice_live',
+      message: `Gemini Live socket error: ${err.message}`,
+    }).catch(() => undefined);
+    sendJsonToBrowser(browserWs, {
+      type: 'error',
+      message: 'Could not reach the Gemini Live voice service. You can still type commands below.',
+    });
+    closeBoth();
+  });
+
+  geminiWs.on('close', () => {
+    closeBoth();
+  });
+
+  geminiWs.on('message', (data, isBinary) => {
+    const text = isBinary ? Buffer.from(data as Buffer).toString('utf8') : String(data);
+    let msg: Record<string, unknown>;
+    try {
+      msg = JSON.parse(text) as Record<string, unknown>;
+    } catch {
+      return;
+    }
+
+    if (msg.setupComplete !== undefined) {
+      sendJsonToBrowser(browserWs, { type: 'ready' });
+      return;
+    }
+
+    const sc = msg.serverContent as Record<string, unknown> | undefined;
+    if (sc) {
+      if (sc.interrupted === true) {
+        sendJsonToBrowser(browserWs, { type: 'interrupted' });
+      }
+      const inTx = (sc.inputTranscription as { text?: string } | undefined)?.text;
+      if (inTx) {
+        sendJsonToBrowser(browserWs, { type: 'heard', text: inTx });
+      }
+      const outTx = (sc.outputTranscription as { text?: string } | undefined)?.text;
+      if (outTx) {
+        sendJsonToBrowser(browserWs, { type: 'said', text: outTx });
+      }
+      const parts = (sc.modelTurn as { parts?: Array<Record<string, unknown>> } | undefined)?.parts;
+      if (Array.isArray(parts)) {
+        for (const p of parts) {
+          const b64 = (p.inlineData as { data?: string } | undefined)?.data;
+          if (b64 && browserWs.readyState === WebSocket.OPEN) {
+            const pcm = Buffer.from(b64, 'base64');
+            browserWs.send(pcm, { binary: true });
+          }
+        }
+      }
+      if (sc.turnComplete === true) {
+        sendJsonToBrowser(browserWs, { type: 'turn_end' });
+      }
+    }
+
+    const toolCall = msg.toolCall as
+      | { functionCalls?: Array<{ id?: string; name?: string; args?: Record<string, unknown> }> }
+      | undefined;
+    if (toolCall?.functionCalls && Array.isArray(toolCall.functionCalls)) {
+      void (async () => {
+        const responses: Array<{ id?: string; name: string; response: Record<string, unknown> }> = [];
+        for (const call of toolCall.functionCalls!) {
+          const fnName = call.name ?? '';
+          const fnArgs = call.args ?? {};
+          try {
+            const out = await executePulseTool(
+              {
+                config: deps.config,
+                db: deps.db,
+                slack: deps.slack,
+                listRepo: deps.listRepo,
+                ai: deps.ai,
+                proofPipeline: deps.proofPipeline,
+                actorEmail: user.email,
+                actorName: user.name,
+                actorSlackId: user.slackUserId ?? deps.config.PULSE_MANAGER_ID,
+              },
+              fnName,
+              fnArgs,
+            );
+            sendJsonToBrowser(browserWs, {
+              type: 'tool',
+              name: fnName,
+              ok: true,
+              args: fnArgs,
+              summary: out.prose,
+            });
+            responses.push({
+              id: call.id,
+              name: fnName,
+              response: { result: out.prose, data: out.data },
+            });
+          } catch (error) {
+            const errMsg = error instanceof Error ? error.message : String(error);
+            sendJsonToBrowser(browserWs, {
+              type: 'tool',
+              name: fnName,
+              ok: false,
+              args: fnArgs,
+              summary: errMsg,
+            });
+            responses.push({
+              id: call.id,
+              name: fnName,
+              response: { error: errMsg },
+            });
+          }
+        }
+        if (geminiWs.readyState === WebSocket.OPEN) {
+          geminiWs.send(JSON.stringify({ toolResponse: { functionResponses: responses } }));
+        }
+      })();
+    }
+  });
+
+  browserWs.on('message', (data, isBinary) => {
+    if (geminiWs.readyState !== WebSocket.OPEN) return;
+
+    if (isBinary) {
+      const pcm = Buffer.isBuffer(data) ? data : Buffer.from(data as ArrayBuffer);
+      const frame = {
+        realtimeInput: {
+          audio: {
+            data: pcm.toString('base64'),
+            mimeType: 'audio/pcm;rate=16000',
+          },
+        },
+      };
+      geminiWs.send(JSON.stringify(frame));
+      return;
+    }
+
+    try {
+      const msg = JSON.parse(String(data)) as { type?: string; text?: string };
+      if (msg.type === 'text' && typeof msg.text === 'string' && msg.text.trim()) {
+        geminiWs.send(
+          JSON.stringify({
+            clientContent: {
+              turns: [{ role: 'user', parts: [{ text: msg.text.trim() }] }],
+              turnComplete: true,
+            },
+          }),
+        );
+      } else if (msg.type === 'end') {
+        geminiWs.send(JSON.stringify({ realtimeInput: { audioStreamEnd: true } }));
+      }
+    } catch {
+      /* ignore malformed text frames */
+    }
+  });
+
+  browserWs.on('close', closeBoth);
+  browserWs.on('error', closeBoth);
+}

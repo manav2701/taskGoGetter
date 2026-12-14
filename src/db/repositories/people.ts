@@ -9,6 +9,10 @@ interface PersonRow {
   tz: string;
   active: boolean;
   on_leave_until: string | Date | null;
+  companies: unknown;
+  role_title: string | null;
+  phone: string | null;
+  alt_emails: unknown;
   updated_at: Date | string;
 }
 
@@ -16,6 +20,19 @@ function normalizeDate(val: string | Date | null): string | null {
   if (!val) return null;
   if (typeof val === 'string') return val.slice(0, 10);
   return val.toISOString().slice(0, 10);
+}
+
+function normalizeStringArray(val: unknown): string[] {
+  if (Array.isArray(val)) return val.filter((v): v is string => typeof v === 'string');
+  if (typeof val === 'string') {
+    try {
+      const parsed = JSON.parse(val);
+      return Array.isArray(parsed) ? parsed.filter((v): v is string => typeof v === 'string') : [];
+    } catch {
+      return [];
+    }
+  }
+  return [];
 }
 
 function mapPersonRow(r: PersonRow): PersonRecord {
@@ -27,9 +44,19 @@ function mapPersonRow(r: PersonRow): PersonRecord {
     tz: r.tz,
     active: r.active,
     onLeaveUntil: normalizeDate(r.on_leave_until),
+    companies: normalizeStringArray(r.companies),
+    roleTitle: r.role_title ?? null,
+    phone: r.phone ?? null,
+    altEmails: normalizeStringArray(r.alt_emails),
     updatedAt: new Date(r.updated_at),
   };
 }
+
+const PERSON_COLUMNS = `
+  slack_user_id, display_name, real_name, email, tz, active,
+  TO_CHAR(on_leave_until, 'YYYY-MM-DD') AS on_leave_until,
+  companies, role_title, phone, alt_emails, updated_at
+`;
 
 export async function upsertPeople(
   db: SqlExecutor,
@@ -40,22 +67,32 @@ export async function upsertPeople(
     email?: string | null;
     tz?: string;
     active?: boolean;
+    companies?: string[];
+    roleTitle?: string | null;
+    phone?: string | null;
   }>,
 ): Promise<void> {
   if (people.length === 0) return;
 
   await db.transaction(async (tx) => {
     for (const p of people) {
+      const hasCompanies = p.companies !== undefined;
       await tx.query(
         `
-        INSERT INTO people (slack_user_id, display_name, real_name, email, tz, active, updated_at)
-        VALUES ($1, $2, $3, $4, $5, $6, NOW())
+        INSERT INTO people (
+          slack_user_id, display_name, real_name, email, tz, active,
+          companies, role_title, phone, updated_at
+        )
+        VALUES ($1, $2, $3, $4, $5, $6, $7::jsonb, $8, $9, NOW())
         ON CONFLICT (slack_user_id) DO UPDATE SET
           display_name = EXCLUDED.display_name,
           real_name = COALESCE(EXCLUDED.real_name, people.real_name),
           email = COALESCE(EXCLUDED.email, people.email),
           tz = EXCLUDED.tz,
           active = EXCLUDED.active,
+          companies = CASE WHEN $10 THEN EXCLUDED.companies ELSE people.companies END,
+          role_title = COALESCE(EXCLUDED.role_title, people.role_title),
+          phone = COALESCE(EXCLUDED.phone, people.phone),
           updated_at = NOW()
         `,
         [
@@ -65,6 +102,10 @@ export async function upsertPeople(
           p.email ?? null,
           p.tz ?? 'Asia/Dubai',
           p.active ?? true,
+          JSON.stringify(p.companies ?? []),
+          p.roleTitle ?? null,
+          p.phone ?? null,
+          hasCompanies,
         ],
       );
     }
@@ -73,8 +114,7 @@ export async function upsertPeople(
 
 export async function getActiveRoster(db: SqlExecutor): Promise<PersonRecord[]> {
   const res = await db.query<PersonRow>(
-    `SELECT slack_user_id, display_name, real_name, email, tz, active,
-            TO_CHAR(on_leave_until, 'YYYY-MM-DD') AS on_leave_until, updated_at
+    `SELECT ${PERSON_COLUMNS}
      FROM people
      WHERE active = TRUE
      ORDER BY display_name ASC`,
@@ -90,8 +130,7 @@ export async function getPeopleByIds(
   if (userIds.length === 0) return map;
 
   const res = await db.query<PersonRow>(
-    `SELECT slack_user_id, display_name, real_name, email, tz, active,
-            TO_CHAR(on_leave_until, 'YYYY-MM-DD') AS on_leave_until, updated_at
+    `SELECT ${PERSON_COLUMNS}
      FROM people
      WHERE slack_user_id = ANY($1::text[])`,
     [userIds],
@@ -101,6 +140,70 @@ export async function getPeopleByIds(
     map.set(p.slackUserId, p);
   }
   return map;
+}
+
+export async function findPersonByEmail(
+  db: SqlExecutor,
+  email: string,
+): Promise<PersonRecord | null> {
+  const norm = email.trim().toLowerCase();
+  if (!norm) return null;
+
+  const roster = await getActiveRoster(db);
+  for (const p of roster) {
+    if (p.email?.toLowerCase() === norm) return p;
+    if (p.altEmails?.some((a) => a.toLowerCase() === norm)) return p;
+  }
+
+  // Fallback: match email from contacts directory that links to a Slack user
+  const contactRes = await db.query<{ slack_user_id: string }>(
+    `SELECT slack_user_id FROM contacts
+     WHERE LOWER(email) = $1 AND slack_user_id IS NOT NULL AND active = TRUE
+     LIMIT 1`,
+    [norm],
+  );
+  const linkedId = contactRes.rows[0]?.slack_user_id;
+  if (linkedId) {
+    return roster.find((p) => p.slackUserId === linkedId) ?? null;
+  }
+  return null;
+}
+
+export async function setPersonProfile(
+  db: SqlExecutor,
+  slackUserId: string,
+  patch: {
+    companies?: string[];
+    roleTitle?: string | null;
+    phone?: string | null;
+    altEmails?: string[];
+  },
+): Promise<void> {
+  const sets: string[] = ['updated_at = NOW()'];
+  const params: unknown[] = [];
+
+  if (patch.companies !== undefined) {
+    params.push(JSON.stringify(patch.companies));
+    sets.push(`companies = $${params.length}::jsonb`);
+  }
+  if (patch.roleTitle !== undefined) {
+    params.push(patch.roleTitle);
+    sets.push(`role_title = $${params.length}`);
+  }
+  if (patch.phone !== undefined) {
+    params.push(patch.phone);
+    sets.push(`phone = $${params.length}`);
+  }
+  if (patch.altEmails !== undefined) {
+    params.push(JSON.stringify(patch.altEmails));
+    sets.push(`alt_emails = $${params.length}::jsonb`);
+  }
+
+  params.push(slackUserId);
+  await db.query(
+    `UPDATE people SET ${sets.join(', ')} WHERE slack_user_id = $${params.length}`,
+    params,
+  );
 }
 
 export interface PersonWithLoad extends PersonRecord {
@@ -120,7 +223,8 @@ export async function listPeopleWithLoad(
   >(
     `
     SELECT p.slack_user_id, p.display_name, p.real_name, p.email, p.tz, p.active,
-           TO_CHAR(p.on_leave_until, 'YYYY-MM-DD') AS on_leave_until, p.updated_at,
+           TO_CHAR(p.on_leave_until, 'YYYY-MM-DD') AS on_leave_until,
+           p.companies, p.role_title, p.phone, p.alt_emails, p.updated_at,
            COUNT(t.slack_item_id) FILTER (WHERE t.slack_item_id IS NOT NULL) AS open_count,
            COUNT(t.slack_item_id) FILTER (WHERE t.due_date IS NOT NULL AND t.due_date < $1::date) AS overdue_count
     FROM people p

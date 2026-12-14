@@ -10,6 +10,7 @@ import type { AiSettingsRecord } from '../../src/db/repositories/settings.js';
 export interface FakeAiCall {
   capability: AiCapability;
   model: string;
+  schemaName: string;
   prompt: string;
   hasFile: boolean;
   fileMimeType: string | null;
@@ -78,6 +79,7 @@ export function createFakeAiRouter(options: FakeAiOptions): {
       const call: FakeAiCall = {
         capability,
         model,
+        schemaName: request.schemaName,
         prompt: request.prompt,
         hasFile: Boolean(request.file),
         fileMimeType: request.file?.mimeType ?? null,

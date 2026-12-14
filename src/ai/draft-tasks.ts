@@ -1,23 +1,56 @@
 import { z } from 'zod';
+import { normalizeCompanyName } from '../db/repositories/contacts.js';
 import { getLocalParts, isValidIsoDate } from '../engine/dates.js';
-import type { DraftTaskProposal, PersonRecord } from '../types/domain.js';
+import {
+  COMPANIES,
+  TASK_PRIORITIES,
+  type ContactRecord,
+  type DraftTaskProposal,
+  type PersonRecord,
+  type TaskPriority,
+} from '../types/domain.js';
 import type { AiRouter } from './router.js';
 
 export const DraftTasksSchema = z.object({
   tasks: z
     .array(
       z.object({
-        title: z.string().min(1).describe('Short imperative task title'),
+        title: z.string().min(1).describe('Actionable imperative task title'),
         owner_hint: z
           .string()
           .describe('Person name, handle, or email hint mentioned in prompt; empty if unspecified'),
         due_date: z
           .string()
           .describe('Resolved ISO date YYYY-MM-DD in Asia/Dubai, or empty string if unclear'),
+        company: z
+          .string()
+          .optional()
+          .default('')
+          .describe('One of: FCB Academy UAE, Esquire, Fracture, or empty string if unclear'),
+        priority: z
+          .enum(['urgent', 'high', 'normal', 'low'])
+          .optional()
+          .default('normal'),
+        description: z
+          .string()
+          .optional()
+          .default('')
+          .describe('Elaborated task scope, context, target volume, and execution guidance'),
+        subtasks: z
+          .array(z.string())
+          .max(6)
+          .optional()
+          .default([])
+          .describe('3 to 5 concrete checklist steps when the task benefits from elaboration'),
+        was_elaborated: z
+          .boolean()
+          .optional()
+          .default(false)
+          .describe('True if a brief one-liner was expanded into concrete deliverables'),
         done_when: z
           .string()
           .min(1)
-          .describe('Clear, observable definition of done for verifying completion'),
+          .describe('Clear, quantitative, observable definition of done for verifying completion'),
         confidence: z.number().min(0).max(1),
       }),
     )
@@ -34,11 +67,16 @@ function normalizeToken(s: string): string {
 export function resolveOwnerFromRoster(
   ownerHint: string,
   roster: PersonRecord[],
-): { userId: string | null; note: string | null } {
+  contacts: ContactRecord[] = [],
+): { userId: string | null; note: string | null; inferredCompanies: string[] } {
   const activeRoster = roster.filter((p) => p.active);
   const raw = ownerHint.trim();
   if (!raw) {
-    return { userId: null, note: 'No owner mentioned; please choose an owner' };
+    return {
+      userId: null,
+      note: 'No owner mentioned; please choose an owner',
+      inferredCompanies: [],
+    };
   }
 
   // Handle Slack mention format <@U12345|name> or <@U12345> or direct U.../W... ID
@@ -47,8 +85,14 @@ export function resolveOwnerFromRoster(
   if (mentionMatch?.[1]) {
     const id = mentionMatch[1].toUpperCase();
     const hit = activeRoster.find((p) => p.slackUserId === id);
-    if (hit) return { userId: hit.slackUserId, note: null };
-    return { userId: null, note: `Mentioned user ${id} not in active workspace roster` };
+    if (hit) {
+      return { userId: hit.slackUserId, note: null, inferredCompanies: hit.companies ?? [] };
+    }
+    return {
+      userId: null,
+      note: `Mentioned user ${id} not in active workspace roster`,
+      inferredCompanies: [],
+    };
   }
 
   const normHint = normalizeToken(raw);
@@ -58,11 +102,18 @@ export function resolveOwnerFromRoster(
     const dn = normalizeToken(p.displayName);
     const rn = normalizeToken(p.realName ?? '');
     const emailPrefix = normalizeToken((p.email ?? '').split('@')[0] ?? '');
-    return dn === normHint || rn === normHint || (emailPrefix && emailPrefix === normHint);
+    const emailFull = normalizeToken(p.email ?? '');
+    return (
+      dn === normHint ||
+      rn === normHint ||
+      emailFull === normHint ||
+      (emailPrefix && emailPrefix === normHint)
+    );
   });
 
   if (exactMatches.length === 1) {
-    return { userId: exactMatches[0]!.slackUserId, note: null };
+    const p = exactMatches[0]!;
+    return { userId: p.slackUserId, note: null, inferredCompanies: p.companies ?? [] };
   }
   if (exactMatches.length > 1) {
     return {
@@ -70,6 +121,7 @@ export function resolveOwnerFromRoster(
       note: `Ambiguous owner "${raw}" matched ${exactMatches.length} people (${exactMatches
         .map((m) => m.displayName)
         .join(', ')})`,
+      inferredCompanies: [],
     };
   }
 
@@ -88,7 +140,8 @@ export function resolveOwnerFromRoster(
   });
 
   if (partialMatches.length === 1) {
-    return { userId: partialMatches[0]!.slackUserId, note: null };
+    const p = partialMatches[0]!;
+    return { userId: p.slackUserId, note: null, inferredCompanies: p.companies ?? [] };
   }
   if (partialMatches.length > 1) {
     return {
@@ -96,10 +149,39 @@ export function resolveOwnerFromRoster(
       note: `Ambiguous owner "${raw}" matched ${partialMatches.length} people (${partialMatches
         .map((m) => m.displayName)
         .join(', ')})`,
+      inferredCompanies: [],
     };
   }
 
-  return { userId: null, note: `No workspace member matched "${raw}"` };
+  // 3. Fallback: check contacts directory for a contact linked to a Slack user
+  const contactMatches = contacts.filter((c) => {
+    if (!c.active || !c.slackUserId) return false;
+    const cn = normalizeToken(c.name);
+    const ce = normalizeToken(c.email ?? '');
+    return (
+      cn === normHint ||
+      ce === normHint ||
+      cn.split(' ').includes(normHint) ||
+      cn.startsWith(normHint)
+    );
+  });
+  if (contactMatches.length === 1) {
+    const c = contactMatches[0]!;
+    const hit = activeRoster.find((p) => p.slackUserId === c.slackUserId);
+    if (hit) {
+      return {
+        userId: hit.slackUserId,
+        note: null,
+        inferredCompanies: c.companies.length > 0 ? c.companies : (hit.companies ?? []),
+      };
+    }
+  }
+
+  return {
+    userId: null,
+    note: `No workspace member matched "${raw}"`,
+    inferredCompanies: [],
+  };
 }
 
 export function validateProposedDueDate(
@@ -122,10 +204,20 @@ export function validateProposedDueDate(
   return { dueDate: trimmed, note: null };
 }
 
+function normalizePriority(raw: string | undefined): TaskPriority {
+  if (raw && (TASK_PRIORITIES as readonly string[]).includes(raw)) {
+    return raw as TaskPriority;
+  }
+  return 'normal';
+}
+
 export async function draftTasksFromPrompt(input: {
   ai: AiRouter;
   promptText: string;
   roster: PersonRecord[];
+  contacts?: ContactRecord[];
+  defaultCompany?: string | null;
+  defaultPriority?: TaskPriority;
   now?: Date;
   timeZone?: string;
 }): Promise<{
@@ -143,36 +235,72 @@ export async function draftTasksFromPrompt(input: {
   const rosterHints = input.roster
     .filter((p) => p.active)
     .slice(0, 80)
-    .map((p) => `${p.displayName}${p.realName && p.realName !== p.displayName ? ` (${p.realName})` : ''}`)
-    .join(', ');
+    .map((p) => {
+      const cos = p.companies?.length ? ` [${p.companies.join(', ')}]` : '';
+      const role = p.roleTitle ? ` - ${p.roleTitle}` : '';
+      const real = p.realName && p.realName !== p.displayName ? ` (${p.realName})` : '';
+      return `${p.displayName}${real}${role}${cos}`;
+    })
+    .join('; ');
+
+  const contactHints = (input.contacts ?? [])
+    .filter((c) => c.active)
+    .slice(0, 60)
+    .map((c) => {
+      const cos = c.companies.length ? ` [${c.companies.join(', ')}]` : '';
+      const role = c.roleTitle ? ` - ${c.roleTitle}` : '';
+      return `${c.name}${role}${cos}`;
+    })
+    .join('; ');
 
   const systemInstruction = [
-    'You draft structured task proposals for a Slack task tracker.',
+    'You are an executive operations chief-of-staff drafting structured, actionable tasks for a Slack + ClickUp-style tracker across three sister companies under one umbrella:',
+    `Companies: ${COMPANIES.join(', ')}.`,
     `Current date in ${tz}: ${todayLabel}. Note: workweek is Sunday-Thursday; Friday and Saturday are the weekend.`,
     'Resolve relative dates like "Thursday", "tomorrow", "next week", or "the 5th" into YYYY-MM-DD relative to today.',
-    'Do NOT invent Slack user IDs; put the person name/hint as spoken in owner_hint.',
-    'Turn the request into a clean plan, but keep the intent of the request: never invent tasks, owners or dates that were not asked for. Leave owner_hint and due_date empty when the request does not say.',
-    'Write every title as a short imperative that starts with a verb and stays under 80 characters. Keep names and deadlines out of the title; they have their own fields.',
-    'If one sentence holds several separate pieces of work, split them into separate tasks.',
-    'Write "done_when" as something the owner can prove by attaching a link, a file or a screenshot, for example "A link to the signed vendor review in the shared drive". Never use vague criteria such as "completed" or "finished".',
-    rosterHints ? `Known workspace names (for hint matching only): ${rosterHints}` : '',
+    'Do NOT invent Slack user IDs; put the person name/hint as spoken in owner_hint (leave empty if unspecified).',
+    'Never invent an owner or due date that was not mentioned or implied.',
+    '',
+    'TASK ELABORATION RULE (CRITICAL):',
+    '- If the manager gives a brief, high-level one-liner (for example: "find out contacts for sponsorships for FCB Academy" or "prepare outreach for Esquire"), you MUST elaborate it into a concrete, thorough deliverable so the assignee knows exactly how much work is expected.',
+    '- Example elaboration: "find out contacts for sponsorships for FCB Academy" -> title: "Research and compile 30 qualified sponsorship leads for FCB Academy UAE", company: "FCB Academy UAE", description: detailed brief covering target industries (UAE sports, F&B, automotive, retail), decision-maker roles (Marketing Director / Head of Partnerships), and contact details required; subtasks: 4 concrete steps; done_when: "Link to a shared spreadsheet with 30 verified sponsorship contacts including company, decision-maker name, role, email/LinkedIn, and recommended sponsorship tier."; was_elaborated: true.',
+    '- However, if the request ITSELF is already detailed with explicit quantities, scope, and deliverables, keep the manager\'s exact scope and numbers without inflating or contradicting them (was_elaborated: false).',
+    '',
+    'COMPANY & PRIORITY:',
+    `- Match each task to the right company (${COMPANIES.join(' | ')}) based on the prompt or the assignee's company affiliation; leave empty string if genuinely unknown.`,
+    input.defaultCompany ? `- Default company context if not overridden in prompt: ${input.defaultCompany}.` : '',
+    '- Set priority to urgent, high, normal, or low based on urgency cues.',
+    '- Keep every title imperative (starts with a verb, under 110 chars, without embedding owner name or deadline).',
+    '- If one sentence holds multiple distinct pieces of work or different owners/companies, split them into separate tasks.',
+    '- Write "done_when" as concrete evidence the owner can attach (link, spreadsheet, deck, PDF, screenshot).',
+    rosterHints ? `Known team members: ${rosterHints}` : '',
+    contactHints ? `Additional business contacts: ${contactHints}` : '',
   ]
     .filter(Boolean)
     .join('\n');
 
-  // Drafting is plain text, so it runs on the cheap text model whatever the provider.
   const res = await input.ai.run('text', {
     schemaName: 'task_drafts',
     schema: DraftTasksSchema,
     systemInstruction,
     prompt: `Draft tasks from this request:\n\n${input.promptText}`,
-    maxOutputTokens: 1200,
-    temperature: 0.1,
+    maxOutputTokens: 2000,
+    temperature: 0.2,
   });
 
   const proposals: DraftTaskProposal[] = res.data.tasks.map((t) => {
-    const ownerRes = resolveOwnerFromRoster(t.owner_hint, input.roster);
+    const ownerRes = resolveOwnerFromRoster(t.owner_hint, input.roster, input.contacts);
     const dateRes = validateProposedDueDate(t.due_date, local.dateIso);
+
+    let company = normalizeCompanyName(t.company) ?? normalizeCompanyName(input.defaultCompany);
+    if (!company && ownerRes.inferredCompanies.length === 1) {
+      company = ownerRes.inferredCompanies[0]!;
+    }
+
+    const priority =
+      t.priority && t.priority !== 'normal'
+        ? normalizePriority(t.priority)
+        : (input.defaultPriority ?? normalizePriority(t.priority));
 
     return {
       title: t.title.trim(),
@@ -182,6 +310,11 @@ export async function draftTasksFromPrompt(input: {
       dueDate: dateRes.dueDate,
       dateNote: dateRes.note,
       doneWhen: t.done_when.trim(),
+      company: company ?? null,
+      priority,
+      description: t.description?.trim() ?? '',
+      subtasks: (t.subtasks ?? []).map((s) => s.trim()).filter(Boolean),
+      wasElaborated: Boolean(t.was_elaborated),
       confidence: t.confidence,
     };
   });

@@ -9,6 +9,11 @@ const booleanStringSchema = z
     return normalized === 'true' || normalized === '1' || normalized === 'yes';
   });
 
+const optionalTrimmed = z.preprocess(
+  (v) => (typeof v === 'string' && v.trim() === '' ? undefined : v),
+  z.string().optional(),
+);
+
 const envSchema = z.object({
   NODE_ENV: z.enum(['development', 'test', 'production']).default('development'),
   PORT: z.coerce.number().int().positive().default(3000),
@@ -26,42 +31,38 @@ const envSchema = z.object({
   PULSE_CHANNEL_ID: z.string().optional(),
   PULSE_FALLBACK_ADMIN_ID: z.string().optional(),
   RUNG4_POST_TO_CHANNEL: booleanStringSchema.default(true),
+  // Optional safety rail for live self-testing: when set (and DRY_RUN=false), outbound
+  // DMs/reminders only go to this Slack user ID and channel posts are dry-logged.
+  TEST_ONLY_USER_ID: optionalTrimmed,
 
   // Database
   DATABASE_URL: z.string().min(1, 'DATABASE_URL is required'),
   DATABASE_URL_UNPOOLED: z.string().optional(),
 
-  // AI providers. Pulse is model-agnostic: either provider can serve every job, and
-  // which concrete model is used is a dashboard setting (app_settings.ai) that falls
-  // back to these values. A model only needs structured JSON output, plus vision when
-  // it is handed an image or a scanned PDF.
+  // AI providers
   AI_PROVIDER: z.enum(['gemini', 'openrouter']).default('gemini'),
   AI_PDF_ENGINE: z.enum(['auto', 'native', 'mistral-ocr']).default('auto'),
 
   GEMINI_API_KEY: z.string().optional(),
   GEMINI_MODEL_CHEAP: z.string().default('gemini-3.1-flash-lite'),
   GEMINI_MODEL_CAPABLE: z.string().default('gemini-3.8-flash'),
+  GEMINI_LIVE_MODEL: z.string().default('gemini-3.8-live'),
+  GEMINI_VOICE: z.string().default('Puck'),
   GEMINI_MAX_OUTPUT_TOKENS: z.coerce.number().int().positive().default(350),
 
   OPENROUTER_API_KEY: z.string().optional(),
-  // Empty means "auto": pick the cheapest model in the live OpenRouter catalog that
-  // can do the job. Avoids pinning a model id that may be renamed or retired.
   OPENROUTER_MODEL_CHEAP: z.string().default(''),
   OPENROUTER_MODEL_VISION: z.string().default(''),
   OPENROUTER_MODEL_AUDIO: z.string().default(''),
 
-  // Security & Dashboard
+  // Security, Sessions & Google OAuth
   DASHBOARD_SECRET: z
     .string()
     .min(16, 'DASHBOARD_SECRET must be at least 16 characters'),
-
-  // Optional: lets a manager sign in to the dashboard directly, without asking Slack
-  // for a link. Unset (or blank) leaves the Slack link as the only way in. It is a
-  // shared secret, so it has to be long enough to resist guessing.
-  DASHBOARD_ACCESS_CODE: z.preprocess(
-    (v) => (typeof v === 'string' && v.trim() === '' ? undefined : v),
-    z.string().min(12, 'DASHBOARD_ACCESS_CODE must be at least 12 characters').optional(),
-  ),
+  GOOGLE_CLIENT_ID: optionalTrimmed,
+  GOOGLE_CLIENT_SECRET: optionalTrimmed,
+  ALLOWED_EMAIL_DOMAINS: z.string().default('fractur.co,fcpathway.com,esqyre.com'),
+  ALLOWED_EMAILS: z.string().default(''),
 
   // Scheduler & Safety
   TZ: z.string().default('Asia/Dubai'),
@@ -72,8 +73,6 @@ const envSchema = z.object({
   WEEKLY_ROLLUP_HOUR: z.coerce.number().int().min(0).max(23).default(9),
   DM_STAGGER_MS: z.coerce.number().int().min(0).default(1500),
 
-  // Blocked tasks: how many working days of quiet before asking "still stuck?", and
-  // how many check-ins in one stretch before the manager is told once.
   BLOCKED_CHECKIN_WORKDAYS: z.coerce.number().int().min(1).max(30).default(4),
   BLOCKED_MANAGER_NOTIFY_AFTER: z.coerce.number().int().min(1).max(10).default(2),
 
@@ -85,6 +84,8 @@ const envSchema = z.object({
 export type AppConfig = z.infer<typeof envSchema> & {
   listIds: string[];
   adminRecipientId: string;
+  allowedEmailDomains: string[];
+  allowedEmails: string[];
 };
 
 export function parseConfig(rawEnv: Record<string, string | undefined> = process.env): AppConfig {
@@ -95,10 +96,27 @@ export function parseConfig(rawEnv: Record<string, string | undefined> = process
     .filter(Boolean);
   const listIds = Array.from(new Set([parsed.PULSE_LIST_ID, ...extraIds]));
 
+  const allowedEmailDomains = Array.from(
+    new Set(
+      parsed.ALLOWED_EMAIL_DOMAINS.split(',')
+        .map((d) => d.trim().toLowerCase().replace(/^@/, ''))
+        .filter(Boolean),
+    ),
+  );
+  const allowedEmails = Array.from(
+    new Set(
+      parsed.ALLOWED_EMAILS.split(',')
+        .map((e) => e.trim().toLowerCase())
+        .filter(Boolean),
+    ),
+  );
+
   return {
     ...parsed,
     listIds,
     adminRecipientId: parsed.PULSE_FALLBACK_ADMIN_ID || parsed.PULSE_MANAGER_ID,
+    allowedEmailDomains,
+    allowedEmails,
   };
 }
 

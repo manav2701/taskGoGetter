@@ -37,6 +37,7 @@ async function main(): Promise<void> {
     dryRun: config.DRY_RUN,
     staggerMs: config.DM_STAGGER_MS,
     db,
+    testOnlyUserId: config.TEST_ONLY_USER_ID,
   });
 
   const schemaCache = new ListSchemaCache(web);
@@ -88,6 +89,7 @@ async function main(): Promise<void> {
     slack,
     listRepo,
     ai,
+    proofPipeline,
     socketHealth,
   });
 

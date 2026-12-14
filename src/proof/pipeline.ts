@@ -1,3 +1,4 @@
+import crypto from 'node:crypto';
 import type { AiRouter } from '../ai/router.js';
 import { assessProof } from '../ai/verify-proof.js';
 import type { AppConfig } from '../config/env.js';
@@ -13,10 +14,18 @@ import type { TaskRecord, VerdictOutcome } from '../types/domain.js';
 import { createSignedDashboardUrl } from '../web/auth.js';
 import { runMechanicalLinkCheck } from './checkers.js';
 import {
+  ALLOWED_PROOF_EXTENSIONS,
   downloadAndHashSlackFile,
+  extractFileExtension,
   type DownloadedProofFile,
   type SlackUploadedFileMeta,
 } from './downloader.js';
+
+export interface WebUploadedProofFile {
+  filename: string;
+  mimeType: string;
+  bytes: Buffer;
+}
 
 export interface ProofSubmissionInput {
   taskId: string;
@@ -24,15 +33,20 @@ export interface ProofSubmissionInput {
   submittedBy: string;
   url?: string | null;
   files?: SlackUploadedFileMeta[];
+  webFiles?: WebUploadedProofFile[];
   note?: string | null;
   dmChannelId?: string | null;
   dmMessageTs?: string | null;
+  skipAckDm?: boolean;
 }
 
 export interface ProofPipelineResult {
   proofId: number;
   outcome: VerdictOutcome;
   summary: string;
+  reasoning?: string;
+  missing?: string | null;
+  confidence?: number;
 }
 
 export class ProofPipeline {
@@ -49,8 +63,6 @@ export class ProofPipeline {
 
   async processSubmission(input: ProofSubmissionInput): Promise<ProofPipelineResult> {
     const { config, db, slack, listRepo, ai } = this.deps;
-    // Any provider with a key counts: Pulse is model-agnostic, so "can we assess this?"
-    // is a question about configuration, not about Gemini specifically.
     const aiReady = ai.configured;
     const task = await getTaskById(db, input.taskId);
     if (!task) {
@@ -60,6 +72,7 @@ export class ProofPipeline {
     const cleanUrl = input.url?.trim() || null;
     const cleanNote = input.note?.trim() || null;
     const files = input.files ?? [];
+    const webFiles = input.webFiles ?? [];
     const fileIds = files.map((f) => f.id);
 
     // 1. Update Slack List status -> Submitted, write attachment file IDs & proof link immediately
@@ -74,7 +87,7 @@ export class ProofPipeline {
       ...(cleanUrl ? { proofLink: cleanUrl } : {}),
     });
 
-    // 2. Reply in DM thread immediately ("Got it, checking now")
+    // 2. Reply in DM thread when submitted from Slack (skip redundant DM on interactive web/voice submit)
     if (input.dmChannelId) {
       await slack.postMessage({
         kind: 'thread',
@@ -83,7 +96,7 @@ export class ProofPipeline {
         text: `Got it, checking now for *${task.title}*.`,
         contextLabel: `proof_ack:${task.slackItemId}`,
       });
-    } else {
+    } else if (!input.skipAckDm && input.submittedBy.startsWith('U')) {
       await slack.postMessage({
         kind: 'dm',
         userId: input.submittedBy,
@@ -92,8 +105,10 @@ export class ProofPipeline {
       });
     }
 
-    // 3. Download & hash any submitted Slack files (bytes stay in memory for the AI pass, then discarded)
-    const downloadedFiles: DownloadedProofFile[] = [];
+    // 3. Download & hash Slack files, plus hash direct web-uploaded files (in-memory only)
+    const downloadedFiles: Array<
+      Omit<DownloadedProofFile, 'slackFileId'> & { slackFileId: string | null }
+    > = [];
     for (const fileMeta of files) {
       const dl = await downloadAndHashSlackFile({
         fileMeta,
@@ -102,6 +117,28 @@ export class ProofPipeline {
         fetchImpl: this.deps.fetchImpl,
       });
       downloadedFiles.push(dl);
+    }
+
+    for (const wf of webFiles) {
+      const ext = extractFileExtension(wf.filename);
+      if (!ALLOWED_PROOF_EXTENSIONS.has(ext)) {
+        throw new Error(
+          `Unsupported file extension "${ext || 'unknown'}" for ${wf.filename}. Allowed: ${Array.from(
+            ALLOWED_PROOF_EXTENSIONS,
+          ).join(', ')}`,
+        );
+      }
+      const sha256 = crypto.createHash('sha256').update(wf.bytes).digest('hex');
+      downloadedFiles.push({
+        slackFileId: null,
+        filename: wf.filename,
+        extension: ext,
+        mimeType: wf.mimeType || 'application/octet-stream',
+        sizeBytes: wf.bytes.byteLength,
+        sha256,
+        permalink: null,
+        bytes: wf.bytes,
+      });
     }
 
     // 4. Record primary proof (and additional files if multiple uploaded)
@@ -161,10 +198,15 @@ export class ProofPipeline {
           dmChannelId: input.dmChannelId,
           dmMessageTs: input.dmMessageTs,
         });
-        return { proofId: primaryProof.id, outcome: 'approved', summary: mech.summary };
+        return {
+          proofId: primaryProof.id,
+          outcome: 'approved',
+          summary: mech.summary,
+          reasoning: mech.reasoning,
+          confidence: 1,
+        };
       }
 
-      // If no AI provider is configured, route cleanly to a human instead of guessing.
       if (!aiReady) {
         await this.routeToManagerReview({
           task,
@@ -181,7 +223,14 @@ export class ProofPipeline {
           proofUrl: cleanUrl,
           slackFilePermalink: primaryFile?.permalink ?? null,
         });
-        return { proofId: primaryProof.id, outcome: 'unverified', summary: mech.summary };
+        return {
+          proofId: primaryProof.id,
+          outcome: 'unverified',
+          summary: mech.summary,
+          reasoning: mech.reasoning,
+          missing: 'Manual manager verification required.',
+          confidence: 0,
+        };
       }
     }
 
@@ -213,10 +262,16 @@ export class ProofPipeline {
         proofUrl: null,
         slackFilePermalink: null,
       });
-      return { proofId: primaryProof.id, outcome: 'unverified', summary };
+      return {
+        proofId: primaryProof.id,
+        outcome: 'unverified',
+        summary,
+        missing: 'Link or file attachment',
+        confidence: 0,
+      };
     }
 
-    // 7. AI assessment (Job 2)
+    // 7. AI assessment
     if (!aiReady) {
       const summary = primaryFile
         ? `File "${primaryFile.filename}" (${primaryFile.sizeBytes} bytes, SHA-256 ${primaryFile.sha256.slice(0, 12)}...) attached.`
@@ -237,7 +292,13 @@ export class ProofPipeline {
         proofUrl: cleanUrl,
         slackFilePermalink: primaryFile?.permalink ?? null,
       });
-      return { proofId: primaryProof.id, outcome: 'unverified', summary };
+      return {
+        proofId: primaryProof.id,
+        outcome: 'unverified',
+        summary,
+        missing: 'AI verification unavailable.',
+        confidence: 0,
+      };
     }
 
     try {
@@ -258,12 +319,10 @@ export class ProofPipeline {
         },
       });
 
-      // Discard file bytes immediately after the AI pass returns
       for (const f of downloadedFiles) {
         f.bytes.fill(0);
       }
 
-      // Append every pass to verdicts for full cost & audit traceability
       for (let idx = 0; idx < passes.length; idx += 1) {
         const pass = passes[idx]!;
         const isFinalPass = idx === passes.length - 1;
@@ -309,6 +368,8 @@ export class ProofPipeline {
             proofId: primaryProof.id,
             outcome: 'approved',
             summary: assessment.summary,
+            reasoning: assessment.evidence,
+            confidence: assessment.confidence,
           };
         }
 
@@ -340,6 +401,9 @@ export class ProofPipeline {
           proofId: primaryProof.id,
           outcome,
           summary: assessment.summary,
+          reasoning: assessment.evidence,
+          missing: assessment.missing || null,
+          confidence: assessment.confidence,
         };
       }
     } catch (error) {
@@ -370,6 +434,8 @@ export class ProofPipeline {
         proofId: primaryProof.id,
         outcome: 'unverified',
         summary: fallbackSummary,
+        missing: 'Manual review required.',
+        confidence: 0,
       };
     }
 
@@ -414,15 +480,17 @@ export class ProofPipeline {
       estimatedCostUsd: input.estimatedCostUsd ?? 0,
     });
 
-    // Notify manager with the 2-3 sentence summary (Plan Section 8)
+    const submitterLabel = input.submittedBy.startsWith('U')
+      ? `<@${input.submittedBy}>`
+      : input.submittedBy;
+
     await slack.postMessage({
       kind: 'dm',
       userId: config.PULSE_MANAGER_ID,
-      text: `:white_check_mark: *Auto-closed:* ${input.task.title} (<@${input.submittedBy}>)\n${input.summary}`,
+      text: `:white_check_mark: *Auto-closed:* ${input.task.title} (${submitterLabel})\n${input.summary}`,
       contextLabel: `auto_close_manager:${input.task.slackItemId}`,
     });
 
-    // Positive confirmation only to owner (Rule #2: never negative!)
     if (input.dmChannelId) {
       await slack.postMessage({
         kind: 'thread',

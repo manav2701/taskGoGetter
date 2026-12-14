@@ -9,6 +9,7 @@ import type { PulseSlackClient } from './client.js';
 import type { SlackListRepo } from './list-repo.js';
 import { registerActionHandlers } from './handlers/actions.js';
 import { registerCommandHandlers } from './handlers/commands.js';
+import { registerMessageHandlers } from './handlers/messages.js';
 import { registerModalHandlers } from './handlers/modals.js';
 
 export interface SocketHealthState {
@@ -95,6 +96,15 @@ export function createBoltApp(deps: {
     slack: deps.slack,
     ai: deps.ai,
     sweeper: deps.sweeper,
+  });
+
+  registerMessageHandlers(app, {
+    config: deps.config,
+    db: deps.db,
+    slack: deps.slack,
+    listRepo: deps.listRepo,
+    ai: deps.ai,
+    proofPipeline: deps.proofPipeline,
   });
 
   return { app, receiver, socketHealth };

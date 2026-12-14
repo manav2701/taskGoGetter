@@ -85,9 +85,16 @@ Bot Token Scopes (`xoxb-...`):
 - `lists:write`
 - `chat:write`
 - `im:write`
+- `im:history` (for natural-language DMs to `@pulse`)
+- `app_mentions:read` (for `@pulse` channel mentions)
 - `commands` (`/pulse`)
 - `users:read`
+- `users:read.email` (matches Google OAuth sign-in emails to Slack users)
 - `files:read`
+
+In **Event Subscriptions** (delivered over Socket Mode, no public URL needed), subscribe to bot events:
+- `app_mention`
+- `message.im`
 
 In Slack workspace settings, set **Data retention** to keep all files (including deleted files) to preserve the evidence trail.
 
@@ -164,12 +171,14 @@ service's public URL or `/pulse dashboard` cannot generate links.
 
 ### After the first deploy
 
+- [ ] `GET /ping` or `HEAD /ping` returns `ok` (2 bytes, zero DB query) — point `cron-job.org` at `/ping` if staying on Render Free so cold DB wakes never trigger `Response data too big`
 - [ ] `GET /healthz` returns `{"status":"ok"}` — it also reports `socketConnected` and `lastSweepAt`
-- [ ] Heartbeat pinger (cron-job.org / UptimeRobot) hitting `/healthz` **every 10 minutes** — required on Render Free, or the instance sleeps and the sweep silently stops
+- [ ] Google OAuth configured (`GOOGLE_CLIENT_ID`, `GOOGLE_CLIENT_SECRET`, `ALLOWED_EMAIL_DOMAINS=fractur.co,fcpathway.com,esqyre.com`) with Consent Screen set to **External** (so all 3–4 domains can sign in) and redirect URI `https://<your-app>.onrender.com/auth/google/callback`
+- [ ] **Self-test safely before team rollout:** set `TEST_ONLY_USER_ID=U0CJLH1A3PF` (your Slack user ID) and `DRY_RUN=false` to verify live Slack DMs/nudges only to yourself, then clear `TEST_ONLY_USER_ID` when ready for the full team
+- [ ] Connect **Claude.ai / Claude Desktop**: Settings -> Connectors -> Add custom connector -> `https://<your-app>.onrender.com/mcp` -> Sign in with Google
+- [ ] Connect **Claude Code**: `claude mcp add --transport http pulse https://<your-app>.onrender.com/mcp`
 - [ ] Logs show `[bolt] Socket Mode connected`, `[scheduler] active` and the `[ai] provider=…` line
-- [ ] **Leave `DRY_RUN=true` for the first few days.** Nothing is sent; the log shows what would have been. Read it each morning — a timezone bug is far cheaper to find there than in the team's DMs.
-- [ ] Pick models in the dashboard's **AI Models** tab
-- [ ] Then set `DRY_RUN=false` and watch the first real sweep
+- [ ] Pick models in the dashboard's **AI models** tab (Two-Way Voice Agent uses `GEMINI_LIVE_MODEL=gemini-3.8-live` and `GEMINI_VOICE=Puck`)
 
 Dry run writes no nudge or check-in rows, so flipping it off does not swallow the first
 real reminders.

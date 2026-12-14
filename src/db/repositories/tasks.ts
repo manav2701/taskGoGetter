@@ -1,5 +1,12 @@
 import type { SqlExecutor } from '../pool.js';
-import type { TaskRecord, TaskStatus, UpsertTaskInput } from '../../types/domain.js';
+import type {
+  TaskCommentRecord,
+  TaskPriority,
+  TaskRecord,
+  TaskStatus,
+  TaskSubtask,
+  UpsertTaskInput,
+} from '../../types/domain.js';
 
 interface TaskRow {
   slack_list_id: string;
@@ -9,6 +16,11 @@ interface TaskRow {
   due_date: string | Date | null;
   status: TaskStatus;
   done_when: string | null;
+  company: string | null;
+  priority: string | null;
+  description: string | null;
+  subtasks: unknown;
+  tags: unknown;
   proof_link: string | null;
   proof_file_ids: unknown;
   created_by: string | null;
@@ -23,17 +35,43 @@ function normalizeDate(val: string | Date | null): string | null {
   return val.toISOString().slice(0, 10);
 }
 
-function normalizeFileIds(val: unknown): string[] {
-  if (Array.isArray(val)) return val.filter((v): v is string => typeof v === 'string');
+function normalizeJsonArray(val: unknown): unknown[] {
+  if (Array.isArray(val)) return val;
   if (typeof val === 'string') {
     try {
       const parsed = JSON.parse(val);
-      return Array.isArray(parsed) ? parsed.filter((v): v is string => typeof v === 'string') : [];
+      return Array.isArray(parsed) ? parsed : [];
     } catch {
       return [];
     }
   }
   return [];
+}
+
+function normalizeStringArray(val: unknown): string[] {
+  return normalizeJsonArray(val).filter((v): v is string => typeof v === 'string');
+}
+
+function normalizeSubtasks(val: unknown): TaskSubtask[] {
+  const out: TaskSubtask[] = [];
+  for (const item of normalizeJsonArray(val)) {
+    if (item && typeof item === 'object') {
+      const obj = item as Record<string, unknown>;
+      if (typeof obj.title === 'string' && obj.title.trim()) {
+        out.push({
+          id: typeof obj.id === 'string' && obj.id ? obj.id : `st_${out.length + 1}`,
+          title: obj.title.trim(),
+          done: Boolean(obj.done),
+        });
+      }
+    }
+  }
+  return out;
+}
+
+function normalizePriority(val: string | null | undefined): TaskPriority {
+  if (val === 'urgent' || val === 'high' || val === 'normal' || val === 'low') return val;
+  return 'normal';
 }
 
 function mapTaskRow(row: TaskRow): TaskRecord {
@@ -45,8 +83,13 @@ function mapTaskRow(row: TaskRow): TaskRecord {
     dueDate: normalizeDate(row.due_date),
     status: row.status,
     doneWhen: row.done_when,
+    company: row.company ?? null,
+    priority: normalizePriority(row.priority),
+    description: row.description ?? null,
+    subtasks: normalizeSubtasks(row.subtasks),
+    tags: normalizeStringArray(row.tags),
     proofLink: row.proof_link,
-    proofFileIds: normalizeFileIds(row.proof_file_ids),
+    proofFileIds: normalizeStringArray(row.proof_file_ids),
     createdBy: row.created_by,
     createdAt: new Date(row.created_at),
     updatedAt: new Date(row.updated_at),
@@ -57,7 +100,8 @@ function mapTaskRow(row: TaskRow): TaskRecord {
 const TASK_COLUMNS = `
   slack_list_id, slack_item_id, title, owner_slack_id,
   TO_CHAR(due_date, 'YYYY-MM-DD') AS due_date,
-  status, done_when, proof_link, proof_file_ids,
+  status, done_when, company, priority, description, subtasks, tags,
+  proof_link, proof_file_ids,
   created_by, created_at, updated_at, archived
 `;
 
@@ -70,10 +114,13 @@ export async function upsertTasks(db: SqlExecutor, inputs: UpsertTaskInput[]): P
         `
         INSERT INTO tasks (
           slack_list_id, slack_item_id, title, owner_slack_id,
-          due_date, status, done_when, proof_link, proof_file_ids,
-          created_by, updated_at, archived
+          due_date, status, done_when, company, priority, description, subtasks, tags,
+          proof_link, proof_file_ids, created_by, updated_at, archived
         )
-        VALUES ($1, $2, $3, $4, $5::date, $6, $7, $8, $9::jsonb, $10, NOW(), FALSE)
+        VALUES (
+          $1, $2, $3, $4, $5::date, $6, $7, $8, $9, $10, $11::jsonb, $12::jsonb,
+          $13, $14::jsonb, $15, NOW(), FALSE
+        )
         ON CONFLICT (slack_item_id) DO UPDATE SET
           slack_list_id = EXCLUDED.slack_list_id,
           title = EXCLUDED.title,
@@ -81,6 +128,17 @@ export async function upsertTasks(db: SqlExecutor, inputs: UpsertTaskInput[]): P
           due_date = EXCLUDED.due_date,
           status = EXCLUDED.status,
           done_when = EXCLUDED.done_when,
+          company = COALESCE(EXCLUDED.company, tasks.company),
+          priority = CASE WHEN $16 THEN EXCLUDED.priority ELSE tasks.priority END,
+          description = COALESCE(EXCLUDED.description, tasks.description),
+          subtasks = CASE
+            WHEN jsonb_array_length(EXCLUDED.subtasks) > 0 THEN EXCLUDED.subtasks
+            ELSE tasks.subtasks
+          END,
+          tags = CASE
+            WHEN jsonb_array_length(EXCLUDED.tags) > 0 THEN EXCLUDED.tags
+            ELSE tasks.tags
+          END,
           proof_link = COALESCE(EXCLUDED.proof_link, tasks.proof_link),
           proof_file_ids = CASE
             WHEN jsonb_array_length(EXCLUDED.proof_file_ids) > 0 THEN EXCLUDED.proof_file_ids
@@ -97,9 +155,15 @@ export async function upsertTasks(db: SqlExecutor, inputs: UpsertTaskInput[]): P
           item.dueDate,
           item.status,
           item.doneWhen,
+          item.company ?? null,
+          item.priority ?? 'normal',
+          item.description ?? null,
+          JSON.stringify(item.subtasks ?? []),
+          JSON.stringify(item.tags ?? []),
           item.proofLink,
           JSON.stringify(item.proofFileIds),
           item.createdBy,
+          item.priority !== undefined,
         ],
       );
     }
@@ -155,13 +219,92 @@ export async function listOpenTasks(db: SqlExecutor, slackListId?: string): Prom
   return res.rows.map(mapTaskRow);
 }
 
+export async function listTasksFiltered(
+  db: SqlExecutor,
+  filters: {
+    company?: string;
+    ownerSlackId?: string;
+    status?: TaskStatus;
+    priority?: TaskPriority;
+    includeDone?: boolean;
+    overdueOnly?: boolean;
+    todayIso?: string;
+    dueFrom?: string;
+    dueTo?: string;
+    search?: string;
+    limit?: number;
+  } = {},
+): Promise<TaskRecord[]> {
+  const conditions = ['NOT archived'];
+  const params: unknown[] = [];
+
+  if (!filters.includeDone && !filters.status) {
+    conditions.push(`status <> 'Done'`);
+  }
+  if (filters.status) {
+    params.push(filters.status);
+    conditions.push(`status = $${params.length}`);
+  }
+  if (filters.company) {
+    params.push(filters.company);
+    conditions.push(`LOWER(COALESCE(company, '')) = LOWER($${params.length})`);
+  }
+  if (filters.ownerSlackId) {
+    params.push(filters.ownerSlackId);
+    conditions.push(`owner_slack_id = $${params.length}`);
+  }
+  if (filters.priority) {
+    params.push(filters.priority);
+    conditions.push(`priority = $${params.length}`);
+  }
+  if (filters.overdueOnly && filters.todayIso) {
+    params.push(filters.todayIso);
+    conditions.push(`due_date IS NOT NULL AND due_date < $${params.length}::date AND status <> 'Done'`);
+  }
+  if (filters.dueFrom) {
+    params.push(filters.dueFrom);
+    conditions.push(`due_date >= $${params.length}::date`);
+  }
+  if (filters.dueTo) {
+    params.push(filters.dueTo);
+    conditions.push(`due_date <= $${params.length}::date`);
+  }
+  if (filters.search?.trim()) {
+    params.push(`%${filters.search.trim().toLowerCase()}%`);
+    conditions.push(
+      `(LOWER(title) LIKE $${params.length} OR LOWER(COALESCE(description, '')) LIKE $${params.length} OR LOWER(COALESCE(done_when, '')) LIKE $${params.length})`,
+    );
+  }
+
+  const limit = Math.min(Math.max(filters.limit ?? 250, 1), 500);
+  params.push(limit);
+
+  const res = await db.query<TaskRow>(
+    `SELECT ${TASK_COLUMNS} FROM tasks
+     WHERE ${conditions.join(' AND ')}
+     ORDER BY due_date ASC NULLS LAST,
+       CASE priority WHEN 'urgent' THEN 0 WHEN 'high' THEN 1 WHEN 'normal' THEN 2 ELSE 3 END ASC,
+       created_at DESC
+     LIMIT $${params.length}`,
+    params,
+  );
+  return res.rows.map(mapTaskRow);
+}
+
 export async function updateTaskLocalFields(
   db: SqlExecutor,
   slackItemId: string,
   patch: Partial<{
+    title: string;
     ownerSlackId: string | null;
     dueDate: string | null;
     status: TaskStatus;
+    doneWhen: string | null;
+    company: string | null;
+    priority: TaskPriority;
+    description: string | null;
+    subtasks: TaskSubtask[];
+    tags: string[];
     proofLink: string | null;
     proofFileIds: string[];
   }>,
@@ -169,6 +312,10 @@ export async function updateTaskLocalFields(
   const sets: string[] = ['updated_at = NOW()'];
   const params: unknown[] = [];
 
+  if (patch.title !== undefined) {
+    params.push(patch.title);
+    sets.push(`title = $${params.length}`);
+  }
   if (patch.ownerSlackId !== undefined) {
     params.push(patch.ownerSlackId);
     sets.push(`owner_slack_id = $${params.length}`);
@@ -180,6 +327,30 @@ export async function updateTaskLocalFields(
   if (patch.status !== undefined) {
     params.push(patch.status);
     sets.push(`status = $${params.length}`);
+  }
+  if (patch.doneWhen !== undefined) {
+    params.push(patch.doneWhen);
+    sets.push(`done_when = $${params.length}`);
+  }
+  if (patch.company !== undefined) {
+    params.push(patch.company);
+    sets.push(`company = $${params.length}`);
+  }
+  if (patch.priority !== undefined) {
+    params.push(patch.priority);
+    sets.push(`priority = $${params.length}`);
+  }
+  if (patch.description !== undefined) {
+    params.push(patch.description);
+    sets.push(`description = $${params.length}`);
+  }
+  if (patch.subtasks !== undefined) {
+    params.push(JSON.stringify(patch.subtasks));
+    sets.push(`subtasks = $${params.length}::jsonb`);
+  }
+  if (patch.tags !== undefined) {
+    params.push(JSON.stringify(patch.tags));
+    sets.push(`tags = $${params.length}::jsonb`);
   }
   if (patch.proofLink !== undefined) {
     params.push(patch.proofLink);
@@ -197,9 +368,69 @@ export async function updateTaskLocalFields(
   );
 }
 
+export async function addTaskComment(
+  db: SqlExecutor,
+  input: { taskId: string; authorId?: string | null; authorName: string; body: string },
+): Promise<TaskCommentRecord> {
+  const res = await db.query<{
+    id: number | string;
+    task_id: string;
+    author_id: string | null;
+    author_name: string;
+    body: string;
+    created_at: Date | string;
+  }>(
+    `INSERT INTO task_comments (task_id, author_id, author_name, body)
+     VALUES ($1, $2, $3, $4)
+     RETURNING id, task_id, author_id, author_name, body, created_at`,
+    [input.taskId, input.authorId ?? null, input.authorName, input.body],
+  );
+  const r = res.rows[0]!;
+  return {
+    id: Number(r.id),
+    taskId: r.task_id,
+    authorId: r.author_id,
+    authorName: r.author_name,
+    body: r.body,
+    createdAt: new Date(r.created_at),
+  };
+}
+
+export async function listTaskComments(
+  db: SqlExecutor,
+  taskId: string,
+  limit = 50,
+): Promise<TaskCommentRecord[]> {
+  const res = await db.query<{
+    id: number | string;
+    task_id: string;
+    author_id: string | null;
+    author_name: string;
+    body: string;
+    created_at: Date | string;
+  }>(
+    `SELECT id, task_id, author_id, author_name, body, created_at
+     FROM task_comments
+     WHERE task_id = $1
+     ORDER BY created_at ASC
+     LIMIT $2`,
+    [taskId, limit],
+  );
+  return res.rows.map((r) => ({
+    id: Number(r.id),
+    taskId: r.task_id,
+    authorId: r.author_id,
+    authorName: r.author_name,
+    body: r.body,
+    createdAt: new Date(r.created_at),
+  }));
+}
+
 export interface CompletedTaskHistoryItem {
   taskId: string;
   title: string;
+  company: string | null;
+  priority: TaskPriority;
   ownerSlackId: string | null;
   ownerName: string | null;
   dueDate: string | null;
@@ -215,7 +446,13 @@ export interface CompletedTaskHistoryItem {
 
 export async function listCompletedTasksHistory(
   db: SqlExecutor,
-  filters: { ownerSlackId?: string; fromDate?: string; toDate?: string; limit?: number } = {},
+  filters: {
+    ownerSlackId?: string;
+    company?: string;
+    fromDate?: string;
+    toDate?: string;
+    limit?: number;
+  } = {},
 ): Promise<CompletedTaskHistoryItem[]> {
   const conditions = [`t.status = 'Done'`, `NOT t.archived`];
   const params: unknown[] = [];
@@ -223,6 +460,10 @@ export async function listCompletedTasksHistory(
   if (filters.ownerSlackId) {
     params.push(filters.ownerSlackId);
     conditions.push(`t.owner_slack_id = $${params.length}`);
+  }
+  if (filters.company) {
+    params.push(filters.company);
+    conditions.push(`LOWER(COALESCE(t.company, '')) = LOWER($${params.length})`);
   }
   if (filters.fromDate) {
     params.push(filters.fromDate);
@@ -239,6 +480,8 @@ export async function listCompletedTasksHistory(
   const res = await db.query<{
     task_id: string;
     title: string;
+    company: string | null;
+    priority: string | null;
     owner_slack_id: string | null;
     owner_name: string | null;
     due_date: string | null;
@@ -255,6 +498,8 @@ export async function listCompletedTasksHistory(
     SELECT
       t.slack_item_id AS task_id,
       t.title,
+      t.company,
+      t.priority,
       t.owner_slack_id,
       p.display_name AS owner_name,
       TO_CHAR(t.due_date, 'YYYY-MM-DD') AS due_date,
@@ -285,6 +530,8 @@ export async function listCompletedTasksHistory(
   return res.rows.map((r) => ({
     taskId: r.task_id,
     title: r.title,
+    company: r.company ?? null,
+    priority: normalizePriority(r.priority),
     ownerSlackId: r.owner_slack_id,
     ownerName: r.owner_name,
     dueDate: r.due_date,

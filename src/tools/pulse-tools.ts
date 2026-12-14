@@ -1,0 +1,986 @@
+import crypto from 'node:crypto';
+import { draftTasksFromPrompt, resolveOwnerFromRoster } from '../ai/draft-tasks.js';
+import type { AiRouter } from '../ai/router.js';
+import type { AppConfig } from '../config/env.js';
+import type { SqlExecutor } from '../db/pool.js';
+import { listContacts, normalizeCompanyName } from '../db/repositories/contacts.js';
+import { saveTaskDraft } from '../db/repositories/drafts.js';
+import { getActiveRoster, listPeopleWithLoad, setPersonOnLeaveUntil } from '../db/repositories/people.js';
+import { listPendingReviewQueue } from '../db/repositories/proofs.js';
+import {
+  createRecurringRule,
+  deleteRecurringRule,
+  listAllRecurringRules,
+  setRecurringRuleActive,
+} from '../db/repositories/recurring.js';
+import {
+  addTaskComment,
+  getTaskById,
+  listOpenTasks,
+  listTasksFiltered,
+  updateTaskLocalFields,
+} from '../db/repositories/tasks.js';
+import { getLatestSweepRun } from '../db/repositories/telemetry.js';
+import { recordAiUsage } from '../db/repositories/usage.js';
+import { addCalendarDays, addWorkdays, getLocalParts, isValidIsoDate } from '../engine/dates.js';
+import { buildSubtasksFromStrings, createAndNotifyTasks } from '../plan/assign.js';
+import type { ProofPipeline } from '../proof/pipeline.js';
+import { approveSubmittedProof, sendBackSubmittedProof } from '../proof/review-actions.js';
+import { buildNudgeDmBlocks } from '../slack/blocks.js';
+import type { PulseSlackClient } from '../slack/client.js';
+import type { SlackListRepo } from '../slack/list-repo.js';
+import {
+  COMPANIES,
+  TASK_PRIORITIES,
+  TASK_STATUSES,
+  type RecurringCadence,
+  type TaskPriority,
+  type TaskRecord,
+  type TaskStatus,
+} from '../types/domain.js';
+
+export interface PulseToolContext {
+  config: AppConfig;
+  db: SqlExecutor;
+  slack: PulseSlackClient;
+  listRepo: SlackListRepo;
+  ai?: AiRouter;
+  proofPipeline?: ProofPipeline;
+  actorEmail?: string;
+  actorName?: string;
+  actorSlackId?: string | null;
+}
+
+export interface PulseToolDefinition {
+  name: string;
+  description: string;
+  inputSchema: Record<string, unknown>;
+}
+
+export interface PulseToolResult {
+  prose: string;
+  data: Record<string, unknown>;
+}
+
+export const PULSE_TOOLS: PulseToolDefinition[] = [
+  {
+    name: 'get_pulse_overview',
+    description:
+      'Get high-level task counts (open, overdue, blocked, pending review), breakdown by company (FCB Academy UAE, Esquire, Fracture), and latest sweep status.',
+    inputSchema: {
+      type: 'object',
+      properties: {},
+    },
+  },
+  {
+    name: 'list_companies_and_contacts',
+    description:
+      'List the three umbrella companies (FCB Academy UAE, Esquire, Fracture), active Slack team members with open workload and leave dates, and business contacts.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        company: {
+          type: 'string',
+          enum: [...COMPANIES],
+          description: 'Optional company filter.',
+        },
+      },
+    },
+  },
+  {
+    name: 'list_tasks',
+    description:
+      'List tasks filtered by company, owner name/ID, status, priority, overdue state, search keyword, or date range.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        company: { type: 'string', enum: [...COMPANIES] },
+        owner: { type: 'string', description: 'Person name, email, or Slack ID.' },
+        status: { type: 'string', enum: [...TASK_STATUSES] },
+        priority: { type: 'string', enum: [...TASK_PRIORITIES] },
+        overdueOnly: { type: 'boolean' },
+        includeDone: { type: 'boolean' },
+        search: { type: 'string' },
+        dueFrom: { type: 'string', description: 'YYYY-MM-DD' },
+        dueTo: { type: 'string', description: 'YYYY-MM-DD' },
+        limit: { type: 'integer', minimum: 1, maximum: 100 },
+      },
+    },
+  },
+  {
+    name: 'get_calendar_schedule',
+    description:
+      'Get all delegated tasks arranged day-by-day on a calendar for a date window (defaults to today through the next 14 days).',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        startDate: { type: 'string', description: 'YYYY-MM-DD (defaults to today)' },
+        endDate: { type: 'string', description: 'YYYY-MM-DD (defaults to +14 days)' },
+        company: { type: 'string', enum: [...COMPANIES] },
+        owner: { type: 'string', description: 'Optional owner name or Slack ID' },
+      },
+    },
+  },
+  {
+    name: 'assign_and_elaborate_tasks',
+    description:
+      'Delegate one or more tasks from a natural-language prompt. Automatically elaborates brief one-liners into concrete deliverables with subtasks and measurable Done-when criteria, assigns to the matched owner and company (FCB Academy UAE, Esquire, Fracture), writes to the Slack List, and notifies the owner in Slack.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        request: {
+          type: 'string',
+          description:
+            'What needs doing, who should do it, when it is due, and which company it is for.',
+        },
+        company: {
+          type: 'string',
+          enum: [...COMPANIES],
+          description: 'Optional default company if not stated in the request.',
+        },
+        owner: {
+          type: 'string',
+          description: 'Optional default owner name/email/Slack ID if not in request.',
+        },
+        dueDate: {
+          type: 'string',
+          description: 'Optional fallback YYYY-MM-DD due date if none parsed from request.',
+        },
+        priority: {
+          type: 'string',
+          enum: [...TASK_PRIORITIES],
+        },
+        previewOnly: {
+          type: 'boolean',
+          description: 'If true, returns the drafted/elaborated plan without creating tasks yet.',
+        },
+      },
+      required: ['request'],
+    },
+  },
+  {
+    name: 'update_task',
+    description:
+      'Update an existing task (reassign owner, reschedule due date, change status/priority/company, add subtasks, toggle a subtask done, or add a comment). Syncs back to Slack List.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        taskId: { type: 'string', description: 'Task ID (e.g. Rec_...), if known.' },
+        taskTitle: { type: 'string', description: 'Task title fragment if taskId is not known.' },
+        status: { type: 'string', enum: [...TASK_STATUSES] },
+        dueDate: { type: 'string', description: 'YYYY-MM-DD' },
+        owner: { type: 'string', description: 'New owner name, email, or Slack ID.' },
+        company: { type: 'string', enum: [...COMPANIES] },
+        priority: { type: 'string', enum: [...TASK_PRIORITIES] },
+        title: { type: 'string' },
+        doneWhen: { type: 'string' },
+        description: { type: 'string' },
+        addSubtasks: { type: 'array', items: { type: 'string' } },
+        toggleSubtaskTitle: { type: 'string', description: 'Title fragment of subtask to toggle.' },
+        comment: { type: 'string', description: 'Comment/note to post on the task timeline.' },
+      },
+    },
+  },
+  {
+    name: 'send_task_reminder',
+    description:
+      'Send an immediate follow-up reminder DM in Slack to a task owner with Mark done / Snooze / Blocked buttons.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        taskId: { type: 'string' },
+        taskTitle: { type: 'string', description: 'Task title fragment to locate the task.' },
+        customNote: { type: 'string', description: 'Optional extra note from manager.' },
+      },
+    },
+  },
+  {
+    name: 'submit_task_proof',
+    description:
+      'Submit proof of work (a URL link and/or completion note) for a task, trigger AI verification against Done-when criteria, update Slack List status, and return the verdict.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        taskId: { type: 'string' },
+        taskTitle: { type: 'string', description: 'Task title fragment to locate the task.' },
+        proofUrl: { type: 'string', description: 'URL link to the work (Google Doc, PR, live page, etc.).' },
+        note: { type: 'string', description: 'Description or context of the completed work.' },
+      },
+    },
+  },
+  {
+    name: 'list_review_queue',
+    description: 'List proofs waiting for manager review (needs_review or unverified).',
+    inputSchema: { type: 'object', properties: {} },
+  },
+  {
+    name: 'review_proof',
+    description: 'Approve and close a pending proof submission, or send it back to the owner with feedback.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        proofId: { type: 'integer' },
+        decision: { type: 'string', enum: ['approve', 'send_back'] },
+        note: { type: 'string', description: 'Required feedback note when decision is send_back.' },
+      },
+      required: ['proofId', 'decision'],
+    },
+  },
+  {
+    name: 'manage_leave',
+    description: 'Pause reminders for a team member until a return date (YYYY-MM-DD) or resume immediately.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        person: { type: 'string', description: 'Person name, email, or Slack ID.' },
+        untilDate: {
+          type: 'string',
+          description: 'YYYY-MM-DD end of leave, or "off" / empty string to clear leave.',
+        },
+      },
+      required: ['person', 'untilDate'],
+    },
+  },
+  {
+    name: 'manage_recurring_rules',
+    description: 'List, create, pause, resume, or delete recurring task rules.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        action: { type: 'string', enum: ['list', 'create', 'pause', 'resume', 'delete'] },
+        ruleId: { type: 'integer' },
+        title: { type: 'string' },
+        owner: { type: 'string' },
+        company: { type: 'string', enum: [...COMPANIES] },
+        priority: { type: 'string', enum: [...TASK_PRIORITIES] },
+        cadence: { type: 'string', enum: ['daily_workdays', 'weekly', 'monthly'] },
+        dayOfWeek: { type: 'integer', minimum: 0, maximum: 6 },
+        dayOfMonth: { type: 'integer', minimum: 1, maximum: 31 },
+        doneWhen: { type: 'string' },
+      },
+      required: ['action'],
+    },
+  },
+];
+
+function toGeminiSchemaNode(node: unknown): unknown {
+  if (!node || typeof node !== 'object') return node;
+  if (Array.isArray(node)) return node.map(toGeminiSchemaNode);
+
+  const src = node as Record<string, unknown>;
+  const out: Record<string, unknown> = {};
+  for (const [key, val] of Object.entries(src)) {
+    if (key === 'type' && typeof val === 'string') {
+      out.type = val.toUpperCase();
+    } else if (key === 'properties' && val && typeof val === 'object') {
+      const props: Record<string, unknown> = {};
+      for (const [pName, pVal] of Object.entries(val as Record<string, unknown>)) {
+        props[pName] = toGeminiSchemaNode(pVal);
+      }
+      out.properties = props;
+    } else if (key === 'items') {
+      out.items = toGeminiSchemaNode(val);
+    } else if (
+      key === 'description' ||
+      key === 'enum' ||
+      key === 'required' ||
+      key === 'format' ||
+      key === 'nullable'
+    ) {
+      out[key] = val;
+    }
+  }
+  return out;
+}
+
+export function getGeminiFunctionDeclarations(excludeNames: string[] = []): Array<Record<string, unknown>> {
+  const skip = new Set(excludeNames);
+  return PULSE_TOOLS.filter((t) => !skip.has(t.name)).map((t) => ({
+    name: t.name,
+    description: t.description,
+    parameters: toGeminiSchemaNode(t.inputSchema),
+  }));
+}
+
+async function resolvePersonId(
+  ctx: PulseToolContext,
+  hint: string | undefined,
+): Promise<{ userId: string | null; displayName: string | null; error?: string }> {
+  if (!hint?.trim()) return { userId: null, displayName: null };
+  const [roster, contacts] = await Promise.all([
+    getActiveRoster(ctx.db),
+    listContacts(ctx.db),
+  ]);
+  const res = resolveOwnerFromRoster(hint, roster, contacts);
+  if (!res.userId) {
+    return { userId: null, displayName: null, error: res.note ?? `Could not find person "${hint}"` };
+  }
+  const person = roster.find((p) => p.slackUserId === res.userId);
+  return { userId: res.userId, displayName: person?.displayName ?? res.userId };
+}
+
+async function resolveTaskTarget(
+  ctx: PulseToolContext,
+  args: { taskId?: string; taskTitle?: string },
+): Promise<{ task: TaskRecord | null; error?: string }> {
+  if (args.taskId?.trim()) {
+    const task = await getTaskById(ctx.db, args.taskId.trim());
+    return task ? { task } : { task: null, error: `No task found with ID "${args.taskId}".` };
+  }
+  const query = args.taskTitle?.trim().toLowerCase();
+  if (!query) {
+    return { task: null, error: 'Provide either taskId or taskTitle.' };
+  }
+  const open = await listOpenTasks(ctx.db);
+  const exact = open.filter((t) => t.title.toLowerCase() === query);
+  if (exact.length === 1) return { task: exact[0]! };
+
+  const partial = open.filter((t) => t.title.toLowerCase().includes(query));
+  if (partial.length === 1) return { task: partial[0]! };
+  if (partial.length > 1) {
+    return {
+      task: null,
+      error: `Multiple open tasks matched "${args.taskTitle}": ${partial
+        .slice(0, 5)
+        .map((t) => `${t.title} (${t.slackItemId})`)
+        .join(', ')}. Be more specific or pass taskId.`,
+    };
+  }
+  return { task: null, error: `No open task matched "${args.taskTitle}".` };
+}
+
+export async function executePulseTool(
+  ctx: PulseToolContext,
+  name: string,
+  rawArgs: Record<string, unknown> = {},
+): Promise<PulseToolResult> {
+  const now = new Date();
+  const todayIso = getLocalParts(now, ctx.config.TZ).dateIso;
+  const actorId = ctx.actorSlackId || ctx.config.PULSE_MANAGER_ID;
+  const actorName = ctx.actorName || ctx.actorEmail || 'Manager';
+
+  switch (name) {
+    case 'get_pulse_overview': {
+      const [openTasks, reviewQueue, latestSweep] = await Promise.all([
+        listOpenTasks(ctx.db),
+        listPendingReviewQueue(ctx.db),
+        getLatestSweepRun(ctx.db),
+      ]);
+      const overdue = openTasks.filter((t) => t.dueDate && t.dueDate < todayIso);
+      const blocked = openTasks.filter((t) => t.status === 'Blocked');
+      const byCompany: Record<string, { open: number; overdue: number }> = {};
+      for (const co of [...COMPANIES, 'Unassigned']) {
+        byCompany[co] = { open: 0, overdue: 0 };
+      }
+      for (const t of openTasks) {
+        const key = t.company && byCompany[t.company] ? t.company : 'Unassigned';
+        byCompany[key]!.open += 1;
+        if (t.dueDate && t.dueDate < todayIso) byCompany[key]!.overdue += 1;
+      }
+
+      return {
+        prose: `${openTasks.length} open tasks (${overdue.length} overdue, ${blocked.length} blocked), and ${reviewQueue.length} proofs waiting for review. Dry run is ${ctx.config.DRY_RUN ? 'ON' : 'OFF'}.`,
+        data: {
+          todayIso,
+          openCount: openTasks.length,
+          overdueCount: overdue.length,
+          blockedCount: blocked.length,
+          reviewQueueCount: reviewQueue.length,
+          byCompany,
+          dryRun: ctx.config.DRY_RUN,
+          testOnlyUserId: ctx.config.TEST_ONLY_USER_ID ?? null,
+          lastSweepAt: latestSweep?.startedAt.toISOString() ?? null,
+          lastSweepStatus: latestSweep?.status ?? null,
+        },
+      };
+    }
+
+    case 'list_companies_and_contacts': {
+      const companyFilter = normalizeCompanyName(
+        typeof rawArgs.company === 'string' ? rawArgs.company : undefined,
+      );
+      const [people, contacts] = await Promise.all([
+        listPeopleWithLoad(ctx.db, todayIso),
+        listContacts(ctx.db, companyFilter ?? undefined),
+      ]);
+      const filteredPeople = companyFilter
+        ? people.filter((p) =>
+            (p.companies ?? []).some((c) => c.toLowerCase() === companyFilter.toLowerCase()),
+          )
+        : people;
+
+      return {
+        prose: `Found ${filteredPeople.length} active team members and ${contacts.length} business contacts${companyFilter ? ` for ${companyFilter}` : ''}.`,
+        data: {
+          companies: [...COMPANIES],
+          team: filteredPeople.map((p) => ({
+            slackUserId: p.slackUserId,
+            name: p.displayName,
+            realName: p.realName,
+            email: p.email,
+            roleTitle: p.roleTitle ?? null,
+            companies: p.companies ?? [],
+            openTaskCount: p.openTaskCount,
+            overdueTaskCount: p.overdueTaskCount,
+            onLeaveUntil: p.onLeaveUntil,
+          })),
+          contacts: contacts.map((c) => ({
+            id: c.id,
+            name: c.name,
+            email: c.email,
+            phone: c.phone,
+            roleTitle: c.roleTitle,
+            companies: c.companies,
+            slackUserId: c.slackUserId,
+          })),
+        },
+      };
+    }
+
+    case 'list_tasks': {
+      const company = normalizeCompanyName(
+        typeof rawArgs.company === 'string' ? rawArgs.company : undefined,
+      );
+      let ownerSlackId: string | undefined;
+      if (typeof rawArgs.owner === 'string' && rawArgs.owner.trim()) {
+        const res = await resolvePersonId(ctx, rawArgs.owner);
+        if (res.error) throw new Error(res.error);
+        ownerSlackId = res.userId ?? undefined;
+      }
+
+      const [tasks, roster] = await Promise.all([
+        listTasksFiltered(ctx.db, {
+          company: company ?? undefined,
+          ownerSlackId,
+          status:
+            typeof rawArgs.status === 'string' ? (rawArgs.status as TaskStatus) : undefined,
+          priority:
+            typeof rawArgs.priority === 'string'
+              ? (rawArgs.priority as TaskPriority)
+              : undefined,
+          overdueOnly: Boolean(rawArgs.overdueOnly),
+          includeDone: Boolean(rawArgs.includeDone),
+          todayIso,
+          dueFrom: typeof rawArgs.dueFrom === 'string' ? rawArgs.dueFrom : undefined,
+          dueTo: typeof rawArgs.dueTo === 'string' ? rawArgs.dueTo : undefined,
+          search: typeof rawArgs.search === 'string' ? rawArgs.search : undefined,
+          limit: typeof rawArgs.limit === 'number' ? rawArgs.limit : 40,
+        }),
+        getActiveRoster(ctx.db),
+      ]);
+
+      const nameMap = new Map(roster.map((p) => [p.slackUserId, p.displayName]));
+      const items = tasks.map((t) => ({
+        taskId: t.slackItemId,
+        title: t.title,
+        company: t.company ?? null,
+        priority: t.priority ?? 'normal',
+        status: t.status,
+        owner: t.ownerSlackId ? (nameMap.get(t.ownerSlackId) ?? t.ownerSlackId) : 'Unassigned',
+        ownerSlackId: t.ownerSlackId,
+        dueDate: t.dueDate,
+        overdue: Boolean(t.dueDate && t.dueDate < todayIso && t.status !== 'Done'),
+        doneWhen: t.doneWhen,
+        subtasksCount: t.subtasks?.length ?? 0,
+        subtasksDone: t.subtasks?.filter((s) => s.done).length ?? 0,
+      }));
+
+      return {
+        prose:
+          items.length === 0
+            ? 'No matching tasks found.'
+            : `Found ${items.length} task${items.length === 1 ? '' : 's'}: ${items
+                .slice(0, 5)
+                .map((i) => `${i.title} (${i.owner}, due ${i.dueDate ?? 'unset'})`)
+                .join('; ')}.`,
+        data: { count: items.length, tasks: items },
+      };
+    }
+
+    case 'get_calendar_schedule': {
+      const startDate =
+        typeof rawArgs.startDate === 'string' && isValidIsoDate(rawArgs.startDate)
+          ? rawArgs.startDate
+          : todayIso;
+      const endDate =
+        typeof rawArgs.endDate === 'string' && isValidIsoDate(rawArgs.endDate)
+          ? rawArgs.endDate
+          : addCalendarDays(startDate, 14);
+      const company = normalizeCompanyName(
+        typeof rawArgs.company === 'string' ? rawArgs.company : undefined,
+      );
+      let ownerSlackId: string | undefined;
+      if (typeof rawArgs.owner === 'string' && rawArgs.owner.trim()) {
+        const res = await resolvePersonId(ctx, rawArgs.owner);
+        if (res.error) throw new Error(res.error);
+        ownerSlackId = res.userId ?? undefined;
+      }
+
+      const [tasks, roster] = await Promise.all([
+        listTasksFiltered(ctx.db, {
+          company: company ?? undefined,
+          ownerSlackId,
+          dueFrom: startDate,
+          dueTo: endDate,
+          includeDone: false,
+          limit: 200,
+        }),
+        getActiveRoster(ctx.db),
+      ]);
+      const nameMap = new Map(roster.map((p) => [p.slackUserId, p.displayName]));
+      const byDate = new Map<string, Array<Record<string, unknown>>>();
+      for (const t of tasks) {
+        const key = t.dueDate ?? 'unscheduled';
+        const list = byDate.get(key) ?? [];
+        list.push({
+          taskId: t.slackItemId,
+          title: t.title,
+          company: t.company ?? null,
+          priority: t.priority ?? 'normal',
+          status: t.status,
+          owner: t.ownerSlackId ? (nameMap.get(t.ownerSlackId) ?? t.ownerSlackId) : 'Unassigned',
+        });
+        byDate.set(key, list);
+      }
+
+      const days = Array.from(byDate.entries()).map(([date, dayTasks]) => ({
+        date,
+        tasks: dayTasks,
+      }));
+      return {
+        prose: `${tasks.length} open task${tasks.length === 1 ? '' : 's'} scheduled between ${startDate} and ${endDate}.`,
+        data: { startDate, endDate, totalTasks: tasks.length, days },
+      };
+    }
+
+    case 'assign_and_elaborate_tasks': {
+      const request = typeof rawArgs.request === 'string' ? rawArgs.request.trim() : '';
+      if (!request) throw new Error('request is required.');
+      if (!ctx.ai?.configured) {
+        throw new Error('No AI provider key is configured to draft/elaborate tasks.');
+      }
+
+      const defaultCompany = normalizeCompanyName(
+        typeof rawArgs.company === 'string' ? rawArgs.company : undefined,
+      );
+      const defaultPriority =
+        typeof rawArgs.priority === 'string' &&
+        (TASK_PRIORITIES as readonly string[]).includes(rawArgs.priority)
+          ? (rawArgs.priority as TaskPriority)
+          : undefined;
+      const fallbackOwnerRes =
+        typeof rawArgs.owner === 'string' && rawArgs.owner.trim()
+          ? await resolvePersonId(ctx, rawArgs.owner)
+          : { userId: null, displayName: null };
+      const fallbackDue =
+        typeof rawArgs.dueDate === 'string' && isValidIsoDate(rawArgs.dueDate)
+          ? rawArgs.dueDate
+          : addWorkdays(todayIso, 2, ctx.config.TZ);
+
+      const [roster, contacts] = await Promise.all([
+        getActiveRoster(ctx.db),
+        listContacts(ctx.db),
+      ]);
+
+      const drafted = await draftTasksFromPrompt({
+        ai: ctx.ai,
+        promptText: request,
+        roster,
+        contacts,
+        defaultCompany,
+        defaultPriority,
+        now,
+        timeZone: ctx.config.TZ,
+      });
+
+      await recordAiUsage(ctx.db, {
+        kind: 'draft',
+        model: (await ctx.ai.settings()).textModel || 'auto',
+        tokensIn: drafted.tokensIn,
+        tokensOut: drafted.tokensOut,
+        costUsd: drafted.estimatedCostUsd,
+        createdBy: actorId,
+      }).catch(() => undefined);
+
+      const enriched = drafted.proposals.map((p) => ({
+        ...p,
+        resolvedOwnerId: p.resolvedOwnerId ?? fallbackOwnerRes.userId ?? null,
+        dueDate: p.dueDate ?? fallbackDue,
+        company: p.company ?? defaultCompany ?? null,
+      }));
+
+      if (rawArgs.previewOnly) {
+        return {
+          prose: `Drafted ${enriched.length} elaborated task${enriched.length === 1 ? '' : 's'} for review.`,
+          data: { previewOnly: true, proposals: enriched },
+        };
+      }
+
+      const unresolvedOwners = enriched.filter((p) => !p.resolvedOwnerId);
+      if (unresolvedOwners.length > 0) {
+        const draftId = crypto.randomUUID();
+        await saveTaskDraft(ctx.db, {
+          id: draftId,
+          createdBy: actorId,
+          listId: ctx.config.PULSE_LIST_ID,
+          prompt: request,
+          tasks: enriched,
+        });
+        return {
+          prose: `Elaborated ${enriched.length} task(s), but I need you to confirm who owns: ${unresolvedOwners
+            .map((u) => `"${u.title}"`)
+            .join(', ')}. Available team: ${roster
+            .slice(0, 12)
+            .map((p) => p.displayName)
+            .join(', ')}.`,
+          data: { needsClarification: true, draftId, proposals: enriched },
+        };
+      }
+
+      const res = await createAndNotifyTasks({
+        db: ctx.db,
+        slack: ctx.slack,
+        listRepo: ctx.listRepo,
+        listId: ctx.config.PULSE_LIST_ID,
+        rows: enriched.map((p) => ({
+          title: p.title,
+          ownerSlackId: p.resolvedOwnerId!,
+          dueDate: p.dueDate!,
+          doneWhen: p.doneWhen,
+          company: p.company ?? null,
+          priority: p.priority ?? 'normal',
+          description: p.description ?? null,
+          subtasks: buildSubtasksFromStrings(p.subtasks),
+        })),
+        actorId,
+        contextTag: `agent_assign:${Date.now()}`,
+      });
+
+      const nameMap = new Map(roster.map((p) => [p.slackUserId, p.displayName]));
+      return {
+        prose: `Created ${res.created.length} task${res.created.length === 1 ? '' : 's'}${
+          ctx.config.DRY_RUN ? ' (dry run: Slack DMs logged)' : ` and notified ${res.ownersNotified} owner(s) in Slack`
+        }: ${res.created
+          .map(
+            (c) =>
+              `${c.company ? `[${c.company}] ` : ''}${c.title} -> ${
+                nameMap.get(c.ownerSlackId) ?? c.ownerSlackId
+              } (due ${c.dueDate})`,
+          )
+          .join('; ')}.`,
+        data: { created: res.created, failed: res.failed, ownersNotified: res.ownersNotified },
+      };
+    }
+
+    case 'update_task': {
+      const { task, error } = await resolveTaskTarget(ctx, {
+        taskId: typeof rawArgs.taskId === 'string' ? rawArgs.taskId : undefined,
+        taskTitle: typeof rawArgs.taskTitle === 'string' ? rawArgs.taskTitle : undefined,
+      });
+      if (!task) throw new Error(error ?? 'Task not found.');
+
+      const patch: Parameters<typeof updateTaskLocalFields>[2] = {};
+      const slackPatch: Parameters<SlackListRepo['updateTaskCells']>[2] = {};
+
+      if (typeof rawArgs.status === 'string' && (TASK_STATUSES as readonly string[]).includes(rawArgs.status)) {
+        patch.status = rawArgs.status as TaskStatus;
+        slackPatch.status = rawArgs.status as TaskStatus;
+      }
+      if (typeof rawArgs.dueDate === 'string' && isValidIsoDate(rawArgs.dueDate)) {
+        patch.dueDate = rawArgs.dueDate;
+        slackPatch.dueDate = rawArgs.dueDate;
+      }
+      if (typeof rawArgs.owner === 'string' && rawArgs.owner.trim()) {
+        const ownerRes = await resolvePersonId(ctx, rawArgs.owner);
+        if (ownerRes.error) throw new Error(ownerRes.error);
+        patch.ownerSlackId = ownerRes.userId;
+        slackPatch.ownerSlackId = ownerRes.userId;
+      }
+      if (typeof rawArgs.company === 'string') {
+        const co = normalizeCompanyName(rawArgs.company);
+        patch.company = co;
+        slackPatch.company = co;
+      }
+      if (
+        typeof rawArgs.priority === 'string' &&
+        (TASK_PRIORITIES as readonly string[]).includes(rawArgs.priority)
+      ) {
+        patch.priority = rawArgs.priority as TaskPriority;
+        slackPatch.priority = rawArgs.priority as TaskPriority;
+      }
+      if (typeof rawArgs.title === 'string' && rawArgs.title.trim()) {
+        patch.title = rawArgs.title.trim();
+        slackPatch.title = rawArgs.title.trim();
+      }
+      if (typeof rawArgs.doneWhen === 'string' && rawArgs.doneWhen.trim()) {
+        patch.doneWhen = rawArgs.doneWhen.trim();
+        slackPatch.doneWhen = rawArgs.doneWhen.trim();
+      }
+      if (typeof rawArgs.description === 'string') {
+        patch.description = rawArgs.description.trim() || null;
+      }
+
+      const nextSubtasks = [...(task.subtasks ?? [])];
+      if (Array.isArray(rawArgs.addSubtasks)) {
+        for (const s of rawArgs.addSubtasks) {
+          if (typeof s === 'string' && s.trim()) {
+            nextSubtasks.push({
+              id: crypto.randomUUID().slice(0, 8),
+              title: s.trim(),
+              done: false,
+            });
+          }
+        }
+        patch.subtasks = nextSubtasks;
+      }
+      if (typeof rawArgs.toggleSubtaskTitle === 'string' && rawArgs.toggleSubtaskTitle.trim()) {
+        const needle = rawArgs.toggleSubtaskTitle.trim().toLowerCase();
+        const hit = nextSubtasks.find((s) => s.title.toLowerCase().includes(needle));
+        if (hit) {
+          hit.done = !hit.done;
+          patch.subtasks = nextSubtasks;
+        }
+      }
+
+      if (Object.keys(slackPatch).length > 0) {
+        await ctx.listRepo.updateTaskCells(task.slackListId, task.slackItemId, slackPatch);
+      }
+      if (Object.keys(patch).length > 0) {
+        await updateTaskLocalFields(ctx.db, task.slackItemId, patch);
+      }
+      if (typeof rawArgs.comment === 'string' && rawArgs.comment.trim()) {
+        await addTaskComment(ctx.db, {
+          taskId: task.slackItemId,
+          authorId: actorId,
+          authorName: actorName,
+          body: rawArgs.comment.trim(),
+        });
+      }
+
+      const updated = await getTaskById(ctx.db, task.slackItemId);
+      return {
+        prose: `Updated "${updated?.title ?? task.title}" (status: ${updated?.status ?? task.status}, due: ${updated?.dueDate ?? 'unset'}).`,
+        data: { task: updated },
+      };
+    }
+
+    case 'send_task_reminder': {
+      const { task, error } = await resolveTaskTarget(ctx, {
+        taskId: typeof rawArgs.taskId === 'string' ? rawArgs.taskId : undefined,
+        taskTitle: typeof rawArgs.taskTitle === 'string' ? rawArgs.taskTitle : undefined,
+      });
+      if (!task) throw new Error(error ?? 'Task not found.');
+      if (!task.ownerSlackId) {
+        throw new Error(`"${task.title}" has no owner assigned yet.`);
+      }
+
+      const customNote =
+        typeof rawArgs.customNote === 'string' && rawArgs.customNote.trim()
+          ? rawArgs.customNote.trim()
+          : null;
+      const blocks = buildNudgeDmBlocks(task, 2);
+      if (customNote) {
+        blocks.splice(1, 0, {
+          type: 'section',
+          text: { type: 'mrkdwn', text: `*Note from ${actorName}:* ${customNote}` },
+        });
+      }
+
+      const res = await ctx.slack.postMessage({
+        kind: 'dm',
+        userId: task.ownerSlackId,
+        text: `Reminder: ${task.company ? `[${task.company}] ` : ''}${task.title}${
+          customNote ? ` — ${customNote}` : ''
+        }`,
+        blocks,
+        contextLabel: `manual_nudge:${task.slackItemId}`,
+      });
+
+      await addTaskComment(ctx.db, {
+        taskId: task.slackItemId,
+        authorId: actorId,
+        authorName: actorName,
+        body: `Sent reminder DM${res.dryRun ? ' (dry-run)' : ''}${customNote ? `: ${customNote}` : '.'}`,
+      });
+
+      return {
+        prose: `${res.dryRun ? 'Logged (dry-run)' : 'Sent'} Slack reminder for "${task.title}" to <@${task.ownerSlackId}>.`,
+        data: { ok: res.ok, dryRun: res.dryRun, taskId: task.slackItemId, ownerSlackId: task.ownerSlackId },
+      };
+    }
+
+    case 'submit_task_proof': {
+      if (!ctx.proofPipeline) {
+        throw new Error('Proof pipeline is unavailable.');
+      }
+      const { task, error } = await resolveTaskTarget(ctx, {
+        taskId: typeof rawArgs.taskId === 'string' ? rawArgs.taskId : undefined,
+        taskTitle: typeof rawArgs.taskTitle === 'string' ? rawArgs.taskTitle : undefined,
+      });
+      if (!task) throw new Error(error ?? 'Task not found.');
+
+      const proofUrl = typeof rawArgs.proofUrl === 'string' ? rawArgs.proofUrl.trim() : null;
+      const note = typeof rawArgs.note === 'string' ? rawArgs.note.trim() : null;
+      if (!proofUrl && !note) {
+        throw new Error('Provide a proofUrl or a note describing the proof of work.');
+      }
+
+      const result = await ctx.proofPipeline.processSubmission({
+        taskId: task.slackItemId,
+        listId: task.slackListId,
+        submittedBy: ctx.actorSlackId || actorName,
+        url: proofUrl,
+        note,
+        skipAckDm: true,
+      });
+
+      return {
+        prose: `Proof submitted for "${task.title}". Verdict: ${result.outcome.replace('_', ' ')}. ${result.summary}`,
+        data: {
+          taskId: task.slackItemId,
+          proofId: result.proofId,
+          outcome: result.outcome,
+          summary: result.summary,
+          missing: result.missing ?? null,
+          confidence: result.confidence ?? null,
+        },
+      };
+    }
+
+    case 'list_review_queue': {
+      const queue = await listPendingReviewQueue(ctx.db);
+      return {
+        prose:
+          queue.length === 0
+            ? 'No proofs are waiting for manager review.'
+            : `${queue.length} submission${queue.length === 1 ? '' : 's'} waiting for review: ${queue
+                .slice(0, 5)
+                .map((q) => `#${q.proofId} "${q.taskTitle}" (${q.verdictOutcome})`)
+                .join('; ')}.`,
+        data: { count: queue.length, items: queue },
+      };
+    }
+
+    case 'review_proof': {
+      const proofId = Number(rawArgs.proofId);
+      const decision = rawArgs.decision === 'send_back' ? 'send_back' : 'approve';
+      if (!Number.isInteger(proofId) || proofId <= 0) {
+        throw new Error('Valid proofId is required.');
+      }
+      if (decision === 'approve') {
+        const res = await approveSubmittedProof({
+          db: ctx.db,
+          slack: ctx.slack,
+          listRepo: ctx.listRepo,
+          proofId,
+          reviewerSlackId: actorId,
+        });
+        return {
+          prose: `Approved proof #${proofId} and closed "${res.taskTitle}".`,
+          data: { proofId, decision, taskTitle: res.taskTitle },
+        };
+      }
+      const note = typeof rawArgs.note === 'string' ? rawArgs.note.trim() : '';
+      if (!note) throw new Error('A feedback note is required when sending proof back.');
+      const res = await sendBackSubmittedProof({
+        db: ctx.db,
+        slack: ctx.slack,
+        listRepo: ctx.listRepo,
+        proofId,
+        reviewerSlackId: actorId,
+        note,
+      });
+      return {
+        prose: `Sent "${res.taskTitle}" back to In progress with note: ${note}`,
+        data: { proofId, decision, taskTitle: res.taskTitle },
+      };
+    }
+
+    case 'manage_leave': {
+      const personHint = typeof rawArgs.person === 'string' ? rawArgs.person : '';
+      const untilRaw = typeof rawArgs.untilDate === 'string' ? rawArgs.untilDate.trim() : '';
+      const personRes = await resolvePersonId(ctx, personHint);
+      if (personRes.error || !personRes.userId) {
+        throw new Error(personRes.error ?? 'Person not found.');
+      }
+      const clearing = !untilRaw || untilRaw.toLowerCase() === 'off' || untilRaw.toLowerCase() === 'clear';
+      if (!clearing && !isValidIsoDate(untilRaw)) {
+        throw new Error('untilDate must be YYYY-MM-DD or "off".');
+      }
+      const untilDate = clearing ? null : untilRaw;
+      await setPersonOnLeaveUntil(ctx.db, personRes.userId, untilDate);
+      return {
+        prose: untilDate
+          ? `Paused reminders for ${personRes.displayName} until ${untilDate}.`
+          : `Resumed reminders for ${personRes.displayName}.`,
+        data: { slackUserId: personRes.userId, onLeaveUntil: untilDate },
+      };
+    }
+
+    case 'manage_recurring_rules': {
+      const action = String(rawArgs.action ?? 'list');
+      if (action === 'list') {
+        const rules = await listAllRecurringRules(ctx.db);
+        return {
+          prose: `Found ${rules.length} recurring task rule${rules.length === 1 ? '' : 's'}.`,
+          data: { rules },
+        };
+      }
+      if (action === 'create') {
+        const title = typeof rawArgs.title === 'string' ? rawArgs.title.trim() : '';
+        const doneWhen = typeof rawArgs.doneWhen === 'string' ? rawArgs.doneWhen.trim() : '';
+        if (!title || !doneWhen) throw new Error('title and doneWhen are required.');
+        const ownerRes =
+          typeof rawArgs.owner === 'string' ? await resolvePersonId(ctx, rawArgs.owner) : null;
+        if (ownerRes?.error) throw new Error(ownerRes.error);
+        const cadence =
+          rawArgs.cadence === 'daily_workdays' || rawArgs.cadence === 'monthly'
+            ? (rawArgs.cadence as RecurringCadence)
+            : 'weekly';
+        const company = normalizeCompanyName(
+          typeof rawArgs.company === 'string' ? rawArgs.company : undefined,
+        );
+        const priority =
+          typeof rawArgs.priority === 'string' &&
+          (TASK_PRIORITIES as readonly string[]).includes(rawArgs.priority)
+            ? (rawArgs.priority as TaskPriority)
+            : 'normal';
+
+        const rule = await createRecurringRule(ctx.db, {
+          slackListId: ctx.config.PULSE_LIST_ID,
+          title,
+          ownerSlackId: ownerRes?.userId ?? null,
+          doneWhen,
+          company,
+          priority,
+          cadence,
+          dayOfWeek: typeof rawArgs.dayOfWeek === 'number' ? rawArgs.dayOfWeek : 0,
+          dayOfMonth: typeof rawArgs.dayOfMonth === 'number' ? rawArgs.dayOfMonth : 1,
+          createdBy: actorId,
+        });
+        return {
+          prose: `Created recurring rule #${rule.id}: "${rule.title}" (${rule.cadence}).`,
+          data: { rule },
+        };
+      }
+      const ruleId = Number(rawArgs.ruleId);
+      if (!Number.isInteger(ruleId) || ruleId <= 0) throw new Error('Valid ruleId is required.');
+      if (action === 'pause') {
+        await setRecurringRuleActive(ctx.db, ruleId, false);
+        return { prose: `Paused recurring rule #${ruleId}.`, data: { ruleId, active: false } };
+      }
+      if (action === 'resume') {
+        await setRecurringRuleActive(ctx.db, ruleId, true);
+        return { prose: `Resumed recurring rule #${ruleId}.`, data: { ruleId, active: true } };
+      }
+      if (action === 'delete') {
+        await deleteRecurringRule(ctx.db, ruleId);
+        return { prose: `Deleted recurring rule #${ruleId}.`, data: { ruleId, deleted: true } };
+      }
+      throw new Error(`Unsupported recurring action "${action}".`);
+    }
+
+    default:
+      throw new Error(`Unknown Pulse tool: ${name}`);
+  }
+}

@@ -1,5 +1,11 @@
 import type { WebClient } from '@slack/web-api';
-import { TASK_STATUSES, type TaskStatus } from '../types/domain.js';
+import {
+  COMPANIES,
+  TASK_PRIORITIES,
+  TASK_STATUSES,
+  type TaskPriority,
+  type TaskStatus,
+} from '../types/domain.js';
 
 type CreateListArgs = NonNullable<Parameters<WebClient['slackLists']['create']>[0]>;
 type SlackListsSchemaColumn = NonNullable<CreateListArgs['schema']>[number];
@@ -21,8 +27,14 @@ export interface ListSchemaMap {
   doneWhenColId: string;
   proofColId: string | null;
   proofLinkColId: string | null;
+  companyColId: string | null;
+  priorityColId: string | null;
   statusLabelToValue: Map<TaskStatus, string>;
   statusValueToLabel: Map<string, TaskStatus>;
+  companyLabelToValue: Map<string, string>;
+  companyValueToLabel: Map<string, string>;
+  priorityLabelToValue: Map<TaskPriority, string>;
+  priorityValueToLabel: Map<string, TaskPriority>;
   rawColumns: SchemaColumnInfo[];
 }
 
@@ -54,6 +66,31 @@ export const CANONICAL_PULSE_LIST_SCHEMA: SlackListsSchemaColumn[] = [
         { value: 'submitted', label: 'Submitted', color: 'yellow' },
         { value: 'done', label: 'Done', color: 'green' },
         { value: 'blocked', label: 'Blocked', color: 'red' },
+      ],
+    },
+  },
+  {
+    key: 'company',
+    name: 'Company',
+    type: 'select',
+    options: {
+      choices: [
+        { value: 'fcb_academy_uae', label: 'FCB Academy UAE', color: 'red' },
+        { value: 'esquire', label: 'Esquire', color: 'blue' },
+        { value: 'fracture', label: 'Fracture', color: 'green' },
+      ],
+    },
+  },
+  {
+    key: 'priority',
+    name: 'Priority',
+    type: 'select',
+    options: {
+      choices: [
+        { value: 'urgent', label: 'Urgent', color: 'red' },
+        { value: 'high', label: 'High', color: 'yellow' },
+        { value: 'normal', label: 'Normal', color: 'blue' },
+        { value: 'low', label: 'Low', color: 'gray' },
       ],
     },
   },
@@ -106,6 +143,19 @@ const STATUS_ALIASES: Record<TaskStatus, string[]> = {
   Blocked: ['blocked', 'stuck', 'waiting'],
 };
 
+const COMPANY_ALIASES: Record<string, string[]> = {
+  'FCB Academy UAE': ['fcb academy uae', 'fcb academy', 'fcb', 'fcpathway'],
+  Esquire: ['esquire'],
+  Fracture: ['fracture'],
+};
+
+const PRIORITY_ALIASES: Record<TaskPriority, string[]> = {
+  urgent: ['urgent', 'p0', 'critical'],
+  high: ['high', 'p1'],
+  normal: ['normal', 'medium', 'p2'],
+  low: ['low', 'p3'],
+};
+
 export function buildListSchemaMap(listId: string, rawColumns: SchemaColumnInfo[]): ListSchemaMap {
   const taskCol =
     findColumn(rawColumns, ['Task', 'Title', 'Task Name', 'Item'], ['text', 'rich_text']) ??
@@ -124,6 +174,8 @@ export function buildListSchemaMap(listId: string, rawColumns: SchemaColumnInfo[
   const proofLinkCol = findColumn(rawColumns, ['Proof link', 'Link', 'URL', 'Proof URL'], [
     'link',
   ]);
+  const companyCol = findColumn(rawColumns, ['Company', 'Entity', 'Brand', 'Client'], ['select']);
+  const priorityCol = findColumn(rawColumns, ['Priority', 'Urgency'], ['select']);
 
   const missing: string[] = [];
   if (!taskCol) missing.push('Task (text)');
@@ -158,6 +210,44 @@ export function buildListSchemaMap(listId: string, rawColumns: SchemaColumnInfo[
     }
   }
 
+  const companyLabelToValue = new Map<string, string>();
+  const companyValueToLabel = new Map<string, string>();
+  for (const choice of companyCol?.choices ?? []) {
+    const choiceLabelNorm = norm(choice.label);
+    const choiceValNorm = norm(choice.value);
+    let matchedCanonical: string | null = null;
+    for (const canonical of COMPANIES) {
+      const aliases = (COMPANY_ALIASES[canonical] ?? [canonical]).map((a) => norm(a));
+      if (aliases.includes(choiceLabelNorm) || aliases.includes(choiceValNorm)) {
+        matchedCanonical = canonical;
+        break;
+      }
+    }
+    const label = matchedCanonical ?? choice.label;
+    if (!companyLabelToValue.has(label)) {
+      companyLabelToValue.set(label, choice.value);
+    }
+    companyValueToLabel.set(choice.value, label);
+    companyValueToLabel.set(choice.label, label);
+  }
+
+  const priorityLabelToValue = new Map<TaskPriority, string>();
+  const priorityValueToLabel = new Map<string, TaskPriority>();
+  for (const choice of priorityCol?.choices ?? []) {
+    const choiceLabelNorm = norm(choice.label);
+    const choiceValNorm = norm(choice.value);
+    for (const canonical of TASK_PRIORITIES) {
+      const aliases = PRIORITY_ALIASES[canonical].map((a) => norm(a));
+      if (aliases.includes(choiceLabelNorm) || aliases.includes(choiceValNorm)) {
+        if (!priorityLabelToValue.has(canonical)) {
+          priorityLabelToValue.set(canonical, choice.value);
+        }
+        priorityValueToLabel.set(choice.value, canonical);
+        priorityValueToLabel.set(choice.label, canonical);
+      }
+    }
+  }
+
   return {
     listId,
     taskColId: taskCol!.id,
@@ -167,8 +257,14 @@ export function buildListSchemaMap(listId: string, rawColumns: SchemaColumnInfo[
     doneWhenColId: doneWhenCol!.id,
     proofColId: proofCol?.id ?? null,
     proofLinkColId: proofLinkCol?.id ?? null,
+    companyColId: companyCol?.id ?? null,
+    priorityColId: priorityCol?.id ?? null,
     statusLabelToValue,
     statusValueToLabel,
+    companyLabelToValue,
+    companyValueToLabel,
+    priorityLabelToValue,
+    priorityValueToLabel,
     rawColumns,
   };
 }
@@ -208,11 +304,9 @@ export class ListSchemaCache {
       if (hit) return hit;
     }
 
-    // 1. Primary path: files.info returns list_metadata.schema even when list is empty
     const fileRes = await this.web.files.info({ file: listId });
     let rawSchema = fileRes.file?.list_metadata?.schema;
 
-    // 2. Fallback: fetch first item via items.list -> items.info
     if (!rawSchema || rawSchema.length === 0) {
       const itemsRes = await this.web.slackLists.items.list({ list_id: listId, limit: 1 });
       const firstId = itemsRes.items?.[0]?.id;

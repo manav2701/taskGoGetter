@@ -1,6 +1,6 @@
 import type { WebClient } from '@slack/web-api';
 import type { RichTextBlock } from '@slack/types';
-import type { TaskStatus, UpsertTaskInput } from '../types/domain.js';
+import type { TaskPriority, TaskStatus, UpsertTaskInput } from '../types/domain.js';
 import type { PulseSlackClient } from './client.js';
 import type { ListSchemaCache, ListSchemaMap } from './list-schema.js';
 
@@ -96,22 +96,20 @@ function extractDateString(field: RawSlackField | undefined): string | null {
   return null;
 }
 
+function extractSelectCandidates(field: RawSlackField | undefined): string[] {
+  if (!field) return [];
+  const candidates: string[] = [];
+  if (Array.isArray(field.select)) candidates.push(...field.select);
+  if (typeof field.value === 'string') candidates.push(field.value);
+  if (typeof field.text === 'string') candidates.push(field.text);
+  return candidates;
+}
+
 function extractSelectStatus(
   field: RawSlackField | undefined,
   schema: ListSchemaMap,
 ): TaskStatus {
-  if (!field) return 'Not started';
-  const candidates: string[] = [];
-  if (Array.isArray(field.select)) {
-    candidates.push(...field.select);
-  }
-  if (typeof field.value === 'string') {
-    candidates.push(field.value);
-  }
-  if (typeof field.text === 'string') {
-    candidates.push(field.text);
-  }
-  for (const cand of candidates) {
+  for (const cand of extractSelectCandidates(field)) {
     const mapped = schema.statusValueToLabel.get(cand);
     if (mapped) return mapped;
   }
@@ -158,7 +156,7 @@ export function parseSlackListItem(
   }
 
   const title = extractRichTextString(fieldByCol.get(schema.taskColId));
-  if (!title) return null; // Ignore blank placeholder rows in Slack Lists UI
+  if (!title) return null;
 
   const ownerField = fieldByCol.get(schema.ownerColId);
   const ownerSlackId =
@@ -176,6 +174,28 @@ export function parseSlackListItem(
     ? extractProofLink(fieldByCol.get(schema.proofLinkColId))
     : null;
 
+  let company: string | null | undefined = undefined;
+  if (schema.companyColId) {
+    for (const cand of extractSelectCandidates(fieldByCol.get(schema.companyColId))) {
+      const mapped = schema.companyValueToLabel.get(cand);
+      if (mapped) {
+        company = mapped;
+        break;
+      }
+    }
+  }
+
+  let priority: TaskPriority | undefined = undefined;
+  if (schema.priorityColId) {
+    for (const cand of extractSelectCandidates(fieldByCol.get(schema.priorityColId))) {
+      const mapped = schema.priorityValueToLabel.get(cand);
+      if (mapped) {
+        priority = mapped;
+        break;
+      }
+    }
+  }
+
   return {
     slackListId: item.list_id ?? listId,
     slackItemId: item.id,
@@ -184,6 +204,8 @@ export function parseSlackListItem(
     dueDate,
     status,
     doneWhen: doneWhenRaw || null,
+    ...(company !== undefined ? { company } : {}),
+    ...(priority !== undefined ? { priority } : {}),
     proofLink,
     proofFileIds,
     createdBy: item.created_by ?? null,
@@ -288,6 +310,8 @@ export class SlackListRepo {
       dueDate: string;
       doneWhen: string;
       status?: TaskStatus;
+      company?: string | null;
+      priority?: TaskPriority;
     },
   ): Promise<string> {
     const schema = await this.schemaCache.getSchema(listId);
@@ -299,6 +323,14 @@ export class SlackListRepo {
     ];
     if (input.ownerSlackId) {
       initialFields.push(makeUserField(schema.ownerColId, input.ownerSlackId));
+    }
+    if (input.company && schema.companyColId) {
+      const val = schema.companyLabelToValue.get(input.company);
+      if (val) initialFields.push({ column_id: schema.companyColId, select: [val] });
+    }
+    if (input.priority && schema.priorityColId) {
+      const val = schema.priorityLabelToValue.get(input.priority);
+      if (val) initialFields.push({ column_id: schema.priorityColId, select: [val] });
     }
 
     const res = await this.slack.withRateLimitRetry('slackLists.items.create', () =>
@@ -318,9 +350,13 @@ export class SlackListRepo {
     listId: string,
     rowId: string,
     patch: {
+      title?: string;
+      doneWhen?: string;
       status?: TaskStatus;
       dueDate?: string;
       ownerSlackId?: string | null;
+      company?: string | null;
+      priority?: TaskPriority;
       attachmentFileIds?: string[];
       proofLink?: string;
     },
@@ -328,6 +364,18 @@ export class SlackListRepo {
     const schema = await this.schemaCache.getSchema(listId);
     const cells: SlackListsItemCellUpdate[] = [];
 
+    if (patch.title !== undefined) {
+      cells.push({
+        row_id: rowId,
+        ...makeRichTextField(schema.taskColId, patch.title),
+      });
+    }
+    if (patch.doneWhen !== undefined) {
+      cells.push({
+        row_id: rowId,
+        ...makeRichTextField(schema.doneWhenColId, patch.doneWhen),
+      });
+    }
     if (patch.status !== undefined) {
       cells.push({
         row_id: rowId,
@@ -345,6 +393,24 @@ export class SlackListRepo {
         row_id: rowId,
         ...makeUserField(schema.ownerColId, patch.ownerSlackId),
       });
+    }
+    if (patch.company !== undefined && schema.companyColId) {
+      const val = patch.company ? schema.companyLabelToValue.get(patch.company) : undefined;
+      cells.push({
+        row_id: rowId,
+        column_id: schema.companyColId,
+        select: val ? [val] : [],
+      });
+    }
+    if (patch.priority !== undefined && schema.priorityColId) {
+      const val = schema.priorityLabelToValue.get(patch.priority);
+      if (val) {
+        cells.push({
+          row_id: rowId,
+          column_id: schema.priorityColId,
+          select: [val],
+        });
+      }
     }
     if (patch.attachmentFileIds !== undefined && schema.proofColId) {
       cells.push({

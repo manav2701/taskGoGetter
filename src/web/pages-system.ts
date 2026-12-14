@@ -1,5 +1,7 @@
 import { formatPricePerM, PDF_ENGINES, type ModelOption } from '../ai/types.js';
+import { listContacts } from '../db/repositories/contacts.js';
 import { countNudgesSentSince } from '../db/repositories/nudges.js';
+import { listMcpTokens } from '../db/repositories/oauth.js';
 import { listPeopleWithLoad } from '../db/repositories/people.js';
 import {
   countErrorsSince,
@@ -8,8 +10,9 @@ import {
 } from '../db/repositories/telemetry.js';
 import { getMonthlyGeminiUsage, listAuditVerdicts } from '../db/repositories/verdicts.js';
 import { getDayStartUtc, getMonthStartUtc } from '../engine/dates.js';
-import type { PageCtx, PageResult } from './layout.js';
-import { avatar, escapeHtml, icon, shortDate } from './theme.js';
+import { COMPANIES } from '../types/domain.js';
+import { renderNotice, type PageCtx, type PageResult } from './layout.js';
+import { avatar, companyBadge, escapeHtml, icon, shortDate } from './theme.js';
 import { safeExternalHref, statusPillClass } from './pages-work.js';
 
 export async function renderAudit(ctx: PageCtx): Promise<PageResult> {
@@ -21,7 +24,7 @@ export async function renderAudit(ctx: PageCtx): Promise<PageResult> {
         ? `<a href="${escapeHtml(safeUrl)}" target="_blank" rel="noreferrer noopener">Open link</a>`
         : e.slackFileId
           ? `<code>${escapeHtml(e.slackFileId)}</code>`
-          : 'Self-declared';
+          : 'Self-declared / upload';
       return `<tr>
         <td data-label="When" class="small num">${escapeHtml(e.decidedAt.toISOString().replace('T', ' ').slice(0, 16))}</td>
         <td data-label="Task"><div class="title">${escapeHtml(e.taskTitle)}</div><div class="sub">Verdict #${e.id} · proof #${e.proofId}</div></td>
@@ -36,7 +39,7 @@ export async function renderAudit(ctx: PageCtx): Promise<PageResult> {
 
   return {
     title: 'Audit log',
-    subtitle: 'Every decision, with the evidence and the model behind it. Entries are never edited.',
+    subtitle: 'Append-only decision history with evidence hashes and models',
     actions: `<a class="btn secondary" href="${ctx.basePath}/audit.csv">${icon('download', 16)}<span>Export CSV</span></a>`,
     body: `
     <section class="card">
@@ -49,25 +52,63 @@ export async function renderAudit(ctx: PageCtx): Promise<PageResult> {
 }
 
 export async function renderPeople(ctx: PageCtx): Promise<PageResult> {
-  const { basePath, db, todayIso } = ctx;
-  const people = await listPeopleWithLoad(db, todayIso);
-  const rows = people
+  const { basePath, db, todayIso, query } = ctx;
+  const companyFilter = query.get('company')?.trim() || '';
+
+  const [allPeople, contacts] = await Promise.all([
+    listPeopleWithLoad(db, todayIso),
+    listContacts(db, companyFilter || undefined),
+  ]);
+
+  const people = companyFilter
+    ? allPeople.filter((p) =>
+        (p.companies ?? []).some((c) => c.toLowerCase() === companyFilter.toLowerCase()),
+      )
+    : allPeople;
+
+  const companyTabs = ['', ...COMPANIES]
+    .map(
+      (co) =>
+        `<a class="chip" href="${basePath}?tab=people${co ? `&company=${encodeURIComponent(co)}` : ''}"${
+          companyFilter.toLowerCase() === co.toLowerCase() ? ' aria-current="true"' : ''
+        }>${escapeHtml(co || 'All companies')}</a>`,
+    )
+    .join('');
+
+  const teamRows = people
     .map((p) => {
       const onLeave = Boolean(p.onLeaveUntil && todayIso <= p.onLeaveUntil);
+      const coCheckboxes = COMPANIES.map((co) => {
+        const checked = (p.companies ?? []).includes(co);
+        return `<label class="chk"><input type="checkbox" name="companies" value="${escapeHtml(co)}"${
+          checked ? ' checked' : ''
+        }>${escapeHtml(co.replace(' UAE', ''))}</label>`;
+      }).join('');
+
       return `<tr>
-        <td data-label="Person"><span class="who">${avatar(p.displayName, p.slackUserId)}<span><span class="title">${escapeHtml(p.displayName)}</span></span></span></td>
-        <td data-label="Open" class="num">${p.openTaskCount}</td>
-        <td data-label="Overdue" class="num">${p.overdueTaskCount > 0 ? `<span class="pill pill-red">${p.overdueTaskCount}</span>` : '0'}</td>
-        <td data-label="Status">${
-          onLeave
-            ? `<span class="pill pill-amber">Leave until ${escapeHtml(shortDate(p.onLeaveUntil!))}</span>`
-            : '<span class="pill pill-green">Active</span>'
-        }</td>
-        <td data-label="On leave until">
+        <td data-label="Person">
+          <span class="who">${avatar(p.displayName, p.slackUserId)}<span>
+            <span class="title">${escapeHtml(p.displayName)}</span>
+            <span class="sub">${escapeHtml(p.email ?? '')}${p.roleTitle ? ` · ${escapeHtml(p.roleTitle)}` : ''}</span>
+          </span></span>
+        </td>
+        <td data-label="Load" class="num">${p.openTaskCount} open${p.overdueTaskCount > 0 ? ` <span class="pill pill-red">${p.overdueTaskCount} late</span>` : ''}</td>
+        <td data-label="Companies & Profile">
+          <form method="post" action="${basePath}/people/profile" style="display:flex;flex-direction:column;gap:6px">
+            <input type="hidden" name="userId" value="${escapeHtml(p.slackUserId)}">
+            <div class="checks-row">${coCheckboxes}</div>
+            <div class="inline-form">
+              <input type="text" name="roleTitle" value="${escapeHtml(p.roleTitle ?? '')}" placeholder="Role / title" style="width:150px;padding:5px 8px;font-size:13px">
+              <input type="text" name="altEmails" value="${escapeHtml((p.altEmails ?? []).join(', '))}" placeholder="Work email(s) for Google SSO" style="width:210px;padding:5px 8px;font-size:13px">
+              <button type="submit" class="btn secondary small">Save</button>
+            </div>
+          </form>
+        </td>
+        <td data-label="Leave">
           <form method="post" action="${basePath}/people/leave" class="inline-form">
             <input type="hidden" name="userId" value="${escapeHtml(p.slackUserId)}">
-            <input type="date" name="untilDate" value="${escapeHtml(p.onLeaveUntil ?? '')}" aria-label="Leave ends for ${escapeHtml(p.displayName)}">
-            <button type="submit" class="btn secondary small">Save</button>
+            <input type="date" name="untilDate" value="${escapeHtml(p.onLeaveUntil ?? '')}" style="padding:5px 8px;font-size:13px">
+            <button type="submit" class="btn secondary small">Set</button>
             ${onLeave ? '<button type="submit" name="clear" value="1" class="btn quiet small">Resume</button>' : ''}
           </form>
         </td>
@@ -75,14 +116,160 @@ export async function renderPeople(ctx: PageCtx): Promise<PageResult> {
     })
     .join('');
 
+  const slackOpts = allPeople
+    .map((p) => `<option value="${escapeHtml(p.slackUserId)}">${escapeHtml(p.displayName)}</option>`)
+    .join('');
+
+  const contactRows = contacts
+    .map((c) => {
+      const linked = c.slackUserId
+        ? allPeople.find((p) => p.slackUserId === c.slackUserId)?.displayName ?? c.slackUserId
+        : null;
+      return `<tr>
+        <td data-label="Name"><div class="title">${escapeHtml(c.name)}</div>${c.roleTitle ? `<div class="sub">${escapeHtml(c.roleTitle)}</div>` : ''}</td>
+        <td data-label="Companies">${c.companies.map((co) => companyBadge(co)).join(' ') || '<span class="muted">General</span>'}</td>
+        <td data-label="Contact">${c.email ? `<div>${escapeHtml(c.email)}</div>` : ''}${c.phone ? `<div class="sub">${escapeHtml(c.phone)}</div>` : ''}</td>
+        <td data-label="Slack Match">${linked ? `<span class="pill pill-green">${escapeHtml(linked)}</span>` : '<span class="muted">External</span>'}</td>
+        <td data-label="Remove">
+          <form method="post" action="${basePath}/contacts/delete" style="margin:0">
+            <input type="hidden" name="id" value="${c.id}">
+            <button type="submit" class="btn quiet small">Remove</button>
+          </form>
+        </td>
+      </tr>`;
+    })
+    .join('');
+
   return {
-    title: 'People',
-    subtitle: `${people.length} active team members. Nobody on leave gets reminders.`,
+    title: 'People & Contacts',
+    subtitle: 'Map shared and dedicated contacts across FCB Academy UAE, Esquire, and Fracture',
     body: `
+    ${renderNotice(query, ctx.config)}
+    <div class="chips">${companyTabs}</div>
     <section class="card">
+      <div class="card-head"><h2>Slack Workspace Team (${people.length})</h2><span class="muted small">Assign companies and Google workspace emails so tasks &amp; SSO align automatically.</span></div>
       <div class="table-wrap"><table class="stack">
-        <thead><tr><th>Person</th><th>Open</th><th>Overdue</th><th>Status</th><th>On leave until</th></tr></thead>
-        <tbody>${rows || '<tr><td colspan="5" class="muted">No people synced yet. They appear after the first sweep.</td></tr>'}</tbody>
+        <thead><tr><th>Person</th><th>Load</th><th>Companies &amp; Profile</th><th>On leave until</th></tr></thead>
+        <tbody>${teamRows || '<tr><td colspan="4" class="muted">No team members match this filter.</td></tr>'}</tbody>
+      </table></div>
+    </section>
+    <div class="cols">
+      <section class="card">
+        <div class="card-head"><h2>Add Business Contact</h2></div>
+        <form method="post" action="${basePath}/contacts/save" style="display:flex;flex-direction:column;gap:10px">
+          <label class="f">Name<input type="text" name="name" required placeholder="Full name"></label>
+          <div class="dlg-grid">
+            <label class="f">Email<input type="email" name="email" placeholder="name@fractur.co"></label>
+            <label class="f">Phone<input type="text" name="phone" placeholder="+971..."></label>
+          </div>
+          <div class="dlg-grid">
+            <label class="f">Role<input type="text" name="roleTitle" placeholder="Partnerships Lead"></label>
+            <label class="f">Linked Slack Member<select name="slackUserId"><option value="">External contact (no Slack)</option>${slackOpts}</select></label>
+          </div>
+          <div class="f"><span>Companies</span>
+            <div class="checks-row">
+              ${COMPANIES.map((co) => `<label class="chk"><input type="checkbox" name="companies" value="${escapeHtml(co)}">${escapeHtml(co)}</label>`).join('')}
+            </div>
+          </div>
+          <div><button type="submit" class="btn small">Save Contact</button></div>
+        </form>
+      </section>
+      <section class="card">
+        <div class="card-head"><h2>Bulk Paste Contacts</h2></div>
+        <form method="post" action="${basePath}/contacts/import" style="display:flex;flex-direction:column;gap:10px">
+          <label class="f">Paste lines (<code>Name, Email, Role, Companies</code>)
+            <textarea name="bulkText" rows="5" required placeholder="Ali Khan, ali@fcpathway.com, Sponsorship Manager, FCB Academy UAE; Fracture&#10;Maya Patel, maya@esqyre.com, Operations, Esquire"></textarea>
+          </label>
+          <label class="f">Default company (if omitted on a line)
+            <select name="defaultCompany"><option value="">None</option>${COMPANIES.map((c) => `<option value="${escapeHtml(c)}">${escapeHtml(c)}</option>`).join('')}</select>
+          </label>
+          <div><button type="submit" class="btn secondary small">Import Contacts</button></div>
+        </form>
+      </section>
+    </div>
+    <section class="card">
+      <div class="card-head"><h2>Business Contacts Directory (${contacts.length})</h2></div>
+      <div class="table-wrap"><table class="stack">
+        <thead><tr><th>Name</th><th>Companies</th><th>Email &amp; Phone</th><th>Slack Match</th><th>Action</th></tr></thead>
+        <tbody>${contactRows || '<tr><td colspan="5" class="muted">No business contacts added yet.</td></tr>'}</tbody>
+      </table></div>
+    </section>`,
+  };
+}
+
+export async function renderConnect(ctx: PageCtx): Promise<PageResult> {
+  const { basePath, config, db, query, user } = ctx;
+  const tokens = await listMcpTokens(db, user.email);
+  const baseUrl = (config.BASE_URL || 'https://project-pulse-xhst.onrender.com').replace(/\/+$/, '');
+  const mcpUrl = `${baseUrl}/mcp`;
+  const newToken = query.get('newToken')?.trim() || '';
+
+  const tokenRows = tokens
+    .map(
+      (t) => `<tr>
+        <td data-label="Label"><strong>${escapeHtml(t.label)}</strong></td>
+        <td data-label="Prefix"><code>${escapeHtml(t.tokenPrefix)}…</code></td>
+        <td data-label="Last used">${t.lastUsedAt ? escapeHtml(t.lastUsedAt.toISOString().slice(0, 10)) : 'Never'}</td>
+        <td data-label="Revoke">
+          <form method="post" action="${basePath}/mcp/tokens/revoke" style="margin:0">
+            <input type="hidden" name="id" value="${t.id}">
+            <button type="submit" class="btn danger small">Revoke</button>
+          </form>
+        </td>
+      </tr>`,
+    )
+    .join('');
+
+  return {
+    title: 'Claude & Slack',
+    subtitle: 'Query tasks, elaborate delegations, send reminders, and verify proof from Claude or Slack',
+    body: `
+    ${renderNotice(query, config)}
+    ${
+      newToken
+        ? `<section class="notice ok" style="flex-direction:column;gap:8px">
+            <strong>Copy your personal Claude MCP Bearer token now (shown once):</strong>
+            <div class="inline-form" style="width:100%">
+              <code style="flex:1;padding:8px;word-break:break-all">${escapeHtml(newToken)}</code>
+              <button type="button" class="btn small" data-copy="${escapeHtml(newToken)}">Copy token</button>
+            </div>
+          </section>`
+        : ''
+    }
+    <div class="cols">
+      <section class="card">
+        <div class="card-head"><h2>Claude.ai &amp; Claude Desktop (No Coding)</h2><span class="pill pill-green">Easiest</span></div>
+        <p class="small">Non-technical team members can connect Claude directly using your Google Workspace sign-in:</p>
+        <ol class="small" style="padding-left:18px;display:flex;flex-direction:column;gap:6px">
+          <li>Open <strong>Claude.ai</strong> or <strong>Claude Desktop</strong> &rarr; <strong>Settings &rarr; Connectors</strong>.</li>
+          <li>Click <strong>Add custom connector</strong> and paste this MCP URL:</li>
+        </ol>
+        <div class="inline-form" style="margin:8px 0 12px">
+          <code style="flex:1;padding:8px">${escapeHtml(mcpUrl)}</code>
+          <button type="button" class="btn small" data-copy="${escapeHtml(mcpUrl)}">Copy URL</button>
+        </div>
+        <p class="small muted" style="margin:0">Click <strong>Connect</strong> and sign in with your Google account (<code>${config.allowedEmailDomains.map((d) => `@${escapeHtml(d)}`).join(', ')}</code>). Pulse automatically enforces the same domain allowlist.</p>
+      </section>
+      <section class="card">
+        <div class="card-head"><h2>Claude Code CLI</h2></div>
+        <p class="small">Run this one-line command to add Project Pulse to Claude Code (opens Google sign-in automatically on first use):</p>
+        <pre class="codebox">claude mcp add --transport http pulse ${escapeHtml(mcpUrl)}</pre>
+        <div style="margin-top:10px">
+          <button type="button" class="btn secondary small" data-copy="claude mcp add --transport http pulse ${escapeHtml(mcpUrl)}">Copy command</button>
+        </div>
+        <h3 style="font-size:14.5px;margin:18px 0 6px">In-Slack AI Assistant</h3>
+        <p class="small muted" style="margin:0">Anyone in Slack can DM the <strong>@pulse</strong> bot directly or mention <code>@pulse</code> in a channel in plain English (e.g. <em>"What's due for FCB Academy this week?"</em> or <em>"Remind Omar about the Esquire deck"</em>).</p>
+      </section>
+    </div>
+    <section class="card">
+      <div class="card-head"><h2>Personal API Tokens (Optional for scripts / headless Claude)</h2></div>
+      <form method="post" action="${basePath}/mcp/tokens/create" class="inline-form" style="margin-bottom:14px">
+        <input type="text" name="label" required placeholder="Label e.g. My Laptop Claude Code" style="min-width:240px">
+        <button type="submit" class="btn small">Generate Token</button>
+      </form>
+      <div class="table-wrap"><table class="stack">
+        <thead><tr><th>Label</th><th>Prefix</th><th>Last used</th><th>Action</th></tr></thead>
+        <tbody>${tokenRows || '<tr><td colspan="4" class="muted">No personal tokens issued.</td></tr>'}</tbody>
       </table></div>
     </section>`,
   };
@@ -122,14 +309,18 @@ export async function renderHealth(ctx: PageCtx): Promise<PageResult> {
 
   return {
     title: 'Health',
-    subtitle: 'Is Pulse running, and what is it costing',
+    subtitle: 'Service health, keep-alive ping, Slack Socket Mode, and AI spend',
     body: `
     <div class="stats">
-      ${stat('Last sweep', latestSweep ? escapeHtml(latestSweep.status.toUpperCase()) : 'None', sweepAgeMin !== null ? `${sweepAgeMin} min ago · ${latestSweep?.tasksSeen ?? 0} tasks seen` : 'No sweep has run yet', latestSweep?.status === 'error')}
-      ${stat('Reminders today', String(nudgesToday), config.DRY_RUN ? 'Dry run: logged only' : 'Sent in Slack')}
+      ${stat('Last sweep', latestSweep ? escapeHtml(latestSweep.status.toUpperCase()) : 'None', sweepAgeMin !== null ? `${sweepAgeMin} min ago · ${latestSweep?.tasksSeen ?? 0} tasks` : 'No sweep yet', latestSweep?.status === 'error')}
+      ${stat('Reminders today', String(nudgesToday), config.DRY_RUN ? 'Dry run: logged only' : config.TEST_ONLY_USER_ID ? `Self-test (${config.TEST_ONLY_USER_ID})` : 'Live in Slack')}
       ${stat('Errors, 24h', String(errors24h), `Slack ${ctx.socketHealth?.connected ? 'connected' : 'disconnected'} · ${ctx.socketHealth?.reconnectCount ?? 0} reconnects`, errors24h > 0)}
       ${stat('AI spend this month', `$${monthlyAi.estimatedCostUsd.toFixed(4)}`, `${monthlyAi.tokensIn.toLocaleString('en-US')} in · ${monthlyAi.tokensOut.toLocaleString('en-US')} out`)}
     </div>
+    <section class="card">
+      <div class="card-head"><h2>Deployment &amp; Security</h2></div>
+      <p class="small" style="margin:0">Keep-alive monitor endpoint: <code>GET /ping</code> or <code>HEAD /ping</code> (2 bytes, no DB dependency). Authorized Google SSO domains: ${config.allowedEmailDomains.map((d) => `<code>@${escapeHtml(d)}</code>`).join(' ')}</p>
+    </section>
     <section class="card">
       <div class="card-head"><h2>Recent events</h2></div>
       <div class="table-wrap"><table class="stack">
@@ -141,7 +332,7 @@ export async function renderHealth(ctx: PageCtx): Promise<PageResult> {
 }
 
 export async function renderAi(ctx: PageCtx): Promise<PageResult> {
-  const { basePath, query, ai } = ctx;
+  const { basePath, config, query, ai } = ctx;
   if (!ai) {
     return {
       title: 'AI models',
@@ -181,7 +372,7 @@ export async function renderAi(ctx: PageCtx): Promise<PageResult> {
       `<option value=""${selected === '' ? ' selected' : ''}>Auto: cheapest model that can do it</option>` +
       groups +
       (custom
-        ? `<optgroup label="Currently set (not in this list)"><option value="${escapeHtml(selected)}" selected>${escapeHtml(selected)}</option></optgroup>`
+        ? `<optgroup label="Currently set"><option value="${escapeHtml(selected)}" selected>${escapeHtml(selected)}</option></optgroup>`
         : '')
     );
   };
@@ -199,15 +390,21 @@ export async function renderAi(ctx: PageCtx): Promise<PageResult> {
 
   return {
     title: 'AI models',
-    subtitle: 'Pick what reads proof, drafts plans and types out recordings',
+    subtitle: 'Configure models for task elaboration, proof verification, and two-way Gemini Live voice',
     body: `
     <section class="card">
       <div class="card-head">
-        <h2>Provider and models</h2>
-        <span class="pill ${settings.isDefault ? 'pill-gray' : 'pill-blue'}">${settings.isDefault ? 'Using defaults from setup' : 'Set from this page'}</span>
+        <h2>Two-Way Live Voice Agent</h2>
+        <span class="pill ${config.GEMINI_API_KEY ? 'pill-green' : 'pill-amber'}">${config.GEMINI_API_KEY ? 'Ready' : 'Needs GEMINI_API_KEY'}</span>
       </div>
-      <p class="muted small" style="margin-top:0">Any model that can return structured JSON will work. A model only receives an image, PDF or recording if it can read one. Changes apply to the next request with no redeploy, and past decisions keep the model that made them.</p>
-      ${catalogError ? `<div class="notice warn" role="status">${icon('alert')}<span>The OpenRouter catalog could not be loaded (${escapeHtml(catalogError)}). Gemini options and any model already set still work.</span></div>` : ''}
+      <p class="small" style="margin:0">Live voice uses <code>${escapeHtml(config.GEMINI_LIVE_MODEL)}</code> with prebuilt voice <code>${escapeHtml(config.GEMINI_VOICE)}</code> over WebSocket <code>/v1/voice</code>.</p>
+    </section>
+    <section class="card">
+      <div class="card-head">
+        <h2>Provider and models</h2>
+        <span class="pill ${settings.isDefault ? 'pill-gray' : 'pill-blue'}">${settings.isDefault ? 'Using env defaults' : 'Set from dashboard'}</span>
+      </div>
+      ${catalogError ? `<div class="notice warn" role="status">${icon('alert')}<span>OpenRouter catalog unavailable (${escapeHtml(catalogError)}). Gemini options still work.</span></div>` : ''}
       <form method="post" action="${basePath}/ai/settings" class="settings" data-busy>
         <label class="f">Provider
           <select name="provider">
@@ -215,37 +412,30 @@ export async function renderAi(ctx: PageCtx): Promise<PageResult> {
             <option value="openrouter"${settings.provider === 'openrouter' ? ' selected' : ''}>OpenRouter (any model)</option>
           </select>
         </label>
-        <label class="f">Text and links
+        <label class="f">Text, elaboration &amp; links
           <select name="textModel">${modelOptions(settings.textModel, 'text')}</select>
-          <span class="hint">Drafting plans and checking links. Uses: ${escapeHtml(resolvedText)}</span>
+          <span class="hint">Uses: ${escapeHtml(resolvedText)}</span>
         </label>
         <label class="f">Images and PDFs
           <select name="visionModel">${modelOptions(settings.visionModel, 'vision')}</select>
-          <span class="hint">Must be able to see. Uses: ${escapeHtml(resolvedVision)}</span>
+          <span class="hint">Uses: ${escapeHtml(resolvedVision)}</span>
         </label>
-        <label class="f">Voice
+        <label class="f">Audio dictation
           <select name="audioModel">${modelOptions(settings.audioModel, 'audio')}</select>
-          <span class="hint">Must accept audio. Types out recorded requests. Uses: ${escapeHtml(resolvedAudio)}</span>
+          <span class="hint">Uses: ${escapeHtml(resolvedAudio)}</span>
         </label>
         <label class="f">PDF handling
           <select name="pdfEngine">${engineOptions}</select>
         </label>
         <label class="f">Longest answer, in tokens
           <input type="number" name="maxOutputTokens" min="50" max="4000" value="${settings.maxOutputTokens}">
-          <span class="hint">Keep it low. A proof summary should be two or three sentences.</span>
         </label>
         <div class="inline-form">
           <button class="btn" type="submit">Save</button>
-          <a class="btn quiet" href="${basePath}?tab=ai&amp;all=${showAll ? '0' : '1'}">${showAll ? 'Only cost-efficient models' : 'Show every model, including costly ones'}</a>
+          <a class="btn quiet" href="${basePath}?tab=ai&amp;all=${showAll ? '0' : '1'}">${showAll ? 'Only cost-efficient models' : 'Show every model'}</a>
         </div>
       </form>
-      <p class="muted small" style="margin-bottom:0">${models.length} model${models.length === 1 ? '' : 's'} listed${
-        showAll ? '' : ` at or under ${formatPricePerM(1)} input`
-      }. Last changed: ${
-        settings.updatedAt
-          ? `${escapeHtml(settings.updatedAt.toISOString().slice(0, 16).replace('T', ' '))} UTC${settings.updatedBy ? ` by ${escapeHtml(settings.updatedBy)}` : ''}`
-          : 'never'
-      }.</p>
+      <p class="muted small" style="margin-bottom:0">${models.length} model${models.length === 1 ? '' : 's'} listed.</p>
     </section>`,
   };
 }

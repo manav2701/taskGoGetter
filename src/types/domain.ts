@@ -8,6 +8,20 @@ export const TASK_STATUSES = [
 
 export type TaskStatus = (typeof TASK_STATUSES)[number];
 
+export const COMPANIES = ['FCB Academy UAE', 'Esquire', 'Fracture'] as const;
+
+export type CompanyName = (typeof COMPANIES)[number];
+
+export const TASK_PRIORITIES = ['urgent', 'high', 'normal', 'low'] as const;
+
+export type TaskPriority = (typeof TASK_PRIORITIES)[number];
+
+export interface TaskSubtask {
+  id: string;
+  title: string;
+  done: boolean;
+}
+
 export interface TaskRecord {
   slackListId: string;
   slackItemId: string;
@@ -16,6 +30,11 @@ export interface TaskRecord {
   dueDate: string | null; // YYYY-MM-DD in Asia/Dubai
   status: TaskStatus;
   doneWhen: string | null;
+  company?: string | null;
+  priority?: TaskPriority;
+  description?: string | null;
+  subtasks?: TaskSubtask[];
+  tags?: string[];
   proofLink: string | null;
   proofFileIds: string[];
   createdBy: string | null;
@@ -32,6 +51,11 @@ export interface UpsertTaskInput {
   dueDate: string | null;
   status: TaskStatus;
   doneWhen: string | null;
+  company?: string | null;
+  priority?: TaskPriority;
+  description?: string | null;
+  subtasks?: TaskSubtask[];
+  tags?: string[];
   proofLink: string | null;
   proofFileIds: string[];
   createdBy: string | null;
@@ -102,7 +126,34 @@ export interface PersonRecord {
   tz: string;
   active: boolean;
   onLeaveUntil: string | null; // YYYY-MM-DD
+  companies?: string[];
+  roleTitle?: string | null;
+  phone?: string | null;
+  altEmails?: string[];
   updatedAt: Date;
+}
+
+export interface ContactRecord {
+  id: number;
+  name: string;
+  email: string | null;
+  phone: string | null;
+  roleTitle: string | null;
+  companies: string[];
+  slackUserId: string | null;
+  notes: string | null;
+  active: boolean;
+  createdAt: Date;
+  updatedAt: Date;
+}
+
+export interface TaskCommentRecord {
+  id: number;
+  taskId: string;
+  authorId: string | null;
+  authorName: string;
+  body: string;
+  createdAt: Date;
 }
 
 export type RecurringCadence = 'daily_workdays' | 'weekly' | 'monthly';
@@ -113,6 +164,8 @@ export interface RecurringRule {
   title: string;
   ownerSlackId: string | null;
   doneWhen: string;
+  company?: string | null;
+  priority?: TaskPriority;
   cadence: RecurringCadence;
   dayOfWeek: number | null;
   dayOfMonth: number | null;
@@ -131,5 +184,19 @@ export interface DraftTaskProposal {
   dueDate: string | null; // YYYY-MM-DD
   dateNote: string | null;
   doneWhen: string;
+  company?: string | null;
+  priority?: TaskPriority;
+  description?: string;
+  subtasks?: string[];
+  wasElaborated?: boolean;
   confidence: number;
+}
+
+export interface SessionUser {
+  email: string;
+  name: string;
+  picture?: string | null;
+  slackUserId?: string | null;
+  companies: string[];
+  isManager: boolean;
 }

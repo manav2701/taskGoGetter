@@ -66,6 +66,7 @@ export class PulseSlackClient {
       dryRun: boolean;
       staggerMs: number;
       db?: SqlExecutor;
+      testOnlyUserId?: string;
     },
   ) {}
 
@@ -138,6 +139,32 @@ export class PulseSlackClient {
         channelId: syntheticChannel,
         ts: syntheticTs,
       };
+    }
+
+    // Self-test rail: allow real Slack sends only to TEST_ONLY_USER_ID so the rest of
+    // the workspace stays untouched while verifying live end-to-end delivery.
+    const testUser = this.options.testOnlyUserId?.trim();
+    if (testUser) {
+      const blockedByTestRail =
+        job.kind === 'channel' ||
+        (job.kind === 'dm' && job.userId !== testUser);
+      if (blockedByTestRail) {
+        console.info(
+          `[TEST_ONLY] Intercepted ${job.kind} to ${targetLabel}${job.contextLabel ? ` (${job.contextLabel})` : ''}: ${job.text}`,
+        );
+        await this.logEvent(
+          'info',
+          'slack_outbound_test_rail',
+          `TEST_ONLY_USER_ID (${testUser}) skipped outbound ${job.kind} to ${targetLabel}`,
+          { kind: job.kind, target: targetLabel, contextLabel: job.contextLabel },
+        );
+        return {
+          ok: true,
+          dryRun: true,
+          channelId: job.channelId ?? `TEST_DM_${targetLabel}`,
+          ts: `test_${Date.now()}`,
+        };
+      }
     }
 
     const channelId =
