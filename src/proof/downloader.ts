@@ -139,3 +139,42 @@ export async function downloadAndHashSlackFile(input: {
     bytes,
   };
 }
+
+/**
+ * Fetches private Slack file bytes for authenticated inline dashboard previews & downloads.
+ */
+export async function fetchSlackFileForPreview(input: {
+  fileId: string;
+  botToken: string;
+  web: WebClient;
+  fetchImpl?: typeof fetch;
+}): Promise<{ filename: string; mimeType: string; sizeBytes: number; bytes: Buffer }> {
+  const fetchFn = input.fetchImpl ?? fetch;
+  const info = await input.web.files.info({ file: input.fileId });
+  const f = info.file;
+  if (!f) {
+    throw new Error(`Slack file ${input.fileId} not found`);
+  }
+  const filename = f.name ?? f.title ?? `${input.fileId}.bin`;
+  const downloadUrl = f.url_private_download ?? f.url_private;
+  if (!downloadUrl) {
+    throw new Error(`No private URL for Slack file ${input.fileId}`);
+  }
+  const maxPreviewBytes = 35 * 1024 * 1024;
+  if (typeof f.size === 'number' && f.size > maxPreviewBytes) {
+    throw new Error(`File ${filename} is too large to stream inline`);
+  }
+
+  const response = await fetchFn(downloadUrl, {
+    headers: { Authorization: `Bearer ${input.botToken}` },
+  });
+  if (!response.ok) {
+    throw new Error(`Failed to fetch Slack file ${input.fileId}: HTTP ${response.status}`);
+  }
+  const bytes = Buffer.from(await response.arrayBuffer());
+  const extMatch = filename.toLowerCase().match(/\.([a-z0-9]+)$/);
+  const ext = extMatch?.[1] ?? '';
+  const mimeType = f.mimetype || EXT_TO_MIME[ext] || 'application/octet-stream';
+
+  return { filename, mimeType, sizeBytes: bytes.byteLength, bytes };
+}

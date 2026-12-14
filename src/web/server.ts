@@ -37,6 +37,7 @@ import {
   deleteRecurringRule,
   setRecurringRuleActive,
 } from '../db/repositories/recurring.js';
+import { listProofsForTask } from '../db/repositories/proofs.js';
 import { saveAiSettings } from '../db/repositories/settings.js';
 import { addTaskComment, getTaskById, updateTaskLocalFields } from '../db/repositories/tasks.js';
 import { getLatestSweepRun, recordAppEvent } from '../db/repositories/telemetry.js';
@@ -53,7 +54,7 @@ import {
   validatePlanRows,
   type PlanRowInput,
 } from '../plan/assign.js';
-import { extractFileExtension } from '../proof/downloader.js';
+import { extractFileExtension, fetchSlackFileForPreview } from '../proof/downloader.js';
 import type { ProofPipeline, WebUploadedProofFile } from '../proof/pipeline.js';
 import { approveSubmittedProof, sendBackSubmittedProof } from '../proof/review-actions.js';
 import type { SocketHealthState } from '../slack/app.js';
@@ -98,7 +99,7 @@ import {
 import { renderLinkProblemPage, renderLoginPage } from './login.js';
 import { renderTaskDetailHtml } from './pages-work.js';
 import { RateLimiter } from './rate-limit.js';
-import { WORKLET_JS } from './theme.js';
+import { FAVICON_SVG, WORKLET_JS } from './theme.js';
 
 const VALID_TABS = new Set<DashboardTab>(DASHBOARD_TABS);
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
@@ -128,7 +129,10 @@ function sendHtml(
       `script-src 'self' ${nonce ? `'nonce-${nonce}'` : "'none'"}`,
       "style-src 'unsafe-inline' https://api.fontshare.com",
       "font-src https://cdn.fontshare.com https://api.fontshare.com",
-      "img-src data: https:",
+      "img-src 'self' data: https:",
+      "frame-src 'self'",
+      "media-src 'self'",
+      "object-src 'self'",
       "connect-src 'self' ws: wss:",
       "worker-src 'self'",
       "form-action 'self'",
@@ -295,6 +299,17 @@ export function createHttpHandler(deps: HttpHandlerDeps) {
       }
 
       /* ------------------------------------------------ static assets */
+      if (
+        (method === 'GET' || method === 'HEAD') &&
+        (pathname === '/favicon.svg' || pathname === '/favicon.ico')
+      ) {
+        sendSecurityHeaders(res);
+        res.setHeader('Cache-Control', 'public, max-age=86400');
+        res.writeHead(200, { 'Content-Type': 'image/svg+xml; charset=utf-8' });
+        res.end(method === 'HEAD' ? undefined : FAVICON_SVG);
+        return;
+      }
+
       if (method === 'GET' && pathname === '/assets/worklet.js') {
         sendSecurityHeaders(res);
         res.writeHead(200, { 'Content-Type': 'application/javascript; charset=utf-8' });
@@ -594,6 +609,53 @@ export function createHttpHandler(deps: HttpHandlerDeps) {
           const back = safeBackPath(url.searchParams.get('back'), `${basePath}?tab=board`);
           const frag = await renderTaskDetailHtml({ db, basePath, taskId, backUrl: back, todayIso });
           sendHtml(req, res, 200, frag);
+          return;
+        }
+
+        if (method === 'GET' && subPath === '/proof-file') {
+          const taskId = url.searchParams.get('taskId')?.trim() ?? '';
+          const fileId = url.searchParams.get('fileId')?.trim() ?? '';
+          const download = url.searchParams.get('download') === '1';
+          if (!taskId || !fileId) {
+            sendJson(res, 400, { error: 'taskId and fileId are required' });
+            return;
+          }
+          const [task, proofs] = await Promise.all([
+            getTaskById(db, taskId),
+            listProofsForTask(db, taskId),
+          ]);
+          const belongsToTask =
+            Boolean(task?.proofFileIds?.includes(fileId)) ||
+            proofs.some((p) => p.slackFileId === fileId);
+          if (!task || !belongsToTask) {
+            sendJson(res, 404, { error: 'Proof file not found for this task' });
+            return;
+          }
+          try {
+            const fileData = await fetchSlackFileForPreview({
+              fileId,
+              botToken: config.SLACK_BOT_TOKEN,
+              web: deps.slack.web,
+            });
+            const safeFilename = fileData.filename.replace(/["\\\r\n]/g, '_');
+            res.setHeader('Cache-Control', 'private, max-age=300');
+            res.setHeader('X-Content-Type-Options', 'nosniff');
+            res.setHeader('X-Frame-Options', 'SAMEORIGIN');
+            res.setHeader('Content-Security-Policy', "frame-ancestors 'self'");
+            res.setHeader(
+              'Content-Disposition',
+              `${download ? 'attachment' : 'inline'}; filename="${safeFilename}"`,
+            );
+            res.writeHead(200, {
+              'Content-Type': fileData.mimeType || 'application/octet-stream',
+              'Content-Length': String(fileData.bytes.byteLength),
+            });
+            res.end(fileData.bytes);
+          } catch (err) {
+            sendJson(res, 502, {
+              error: err instanceof Error ? err.message : 'Unable to fetch Slack proof file',
+            });
+          }
           return;
         }
 

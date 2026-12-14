@@ -141,7 +141,7 @@ const NAV: Array<{
   {
     group: 'Work',
     items: [
-      { tab: 'home', label: 'Overview', icon: 'home' },
+      { tab: 'home', label: 'Dashboard', icon: 'home' },
       { tab: 'calendar', label: 'Calendar', icon: 'calendar' },
       { tab: 'board', label: 'Tasks', icon: 'tasks' },
       { tab: 'recurring', label: 'Recurring', icon: 'repeat' },
@@ -195,24 +195,22 @@ export function renderShell(input: {
   const taskDialogHtml = renderTaskDialog();
   void openTasks;
 
-  const topTabs: Array<{ tab: DashboardTab; label: string }> = [
-    { tab: 'home', label: 'Overview' },
-    { tab: 'calendar', label: 'Calendar' },
-    { tab: 'board', label: 'Tasks' },
-    { tab: 'recurring', label: 'Recurring' },
-    { tab: 'review', label: 'Review' },
-    { tab: 'people', label: 'Contacts' },
-    { tab: 'connect', label: 'Claude & Slack' },
-    { tab: 'ai', label: 'AI' },
-  ];
-  const topLinks = topTabs
-    .map((item) => {
-      const count = item.tab === 'review' && reviewCount > 0 ? reviewCount : 0;
-      return `<a class="top-link" href="${basePath}?tab=${item.tab}"${
-        tab === item.tab ? ' aria-current="page"' : ''
-      }>${item.label}${count ? `<span class="count" aria-label="${count} waiting">${count}</span>` : ''}</a>`;
-    })
-    .join('');
+  const sideNav = NAV.map(
+    (g) => `
+      <div class="side-group">
+        <div class="side-label">${escapeHtml(g.group)}</div>
+        ${g.items
+          .map((item) => {
+            const count = item.tab === 'review' && reviewCount > 0 ? reviewCount : 0;
+            return `<a class="side-link" href="${basePath}?tab=${item.tab}"${
+              tab === item.tab ? ' aria-current="page"' : ''
+            }>${icon(item.icon, 15)}<span>${item.label}</span>${
+              count ? `<span class="count" aria-label="${count} waiting">${count}</span>` : ''
+            }</a>`;
+          })
+          .join('')}
+      </div>`,
+  ).join('');
 
   const footerGroups = NAV.map(
     (g) => `
@@ -247,14 +245,21 @@ ${FONTS_HEAD}
 <a class="skip" href="#main">Skip to content</a>
 <header class="topbar">
   <a class="brand" href="${basePath}?tab=home">${BRAND_MARK}<span>PROJECT PULSE</span></a>
-  <nav class="top-links" aria-label="Primary navigation">${topLinks}</nav>
   <div class="top-actions">
     <a class="btn secondary small" href="${basePath}?tab=home#voice-agent">${icon('mic', 14)}<span>Voice</span></a>
     <a class="btn small" href="${basePath}?tab=home#compose">${icon('plus', 14)}<span>New plan</span></a>
-    <form method="post" action="/logout" style="margin:0"><button type="submit" class="btn secondary small" title="Sign out (${escapeHtml(user.email)})">${icon('logout', 14)}<span class="sr-only">Sign out</span></button></form>
+    <form method="post" action="/logout" style="margin:0"><button type="submit" class="btn secondary small" title="Sign out (${escapeHtml(user.email)})">${icon('logout', 14)}<span>Sign out</span></button></form>
   </div>
 </header>
 <div class="app">
+  <aside class="side">
+    <nav class="side-nav" aria-label="Dashboard navigation">${sideNav}</nav>
+    <div class="side-foot">
+      <div class="mode ${config.DRY_RUN || config.TEST_ONLY_USER_ID ? 'dry' : 'live'}"><span class="dot"></span>${modeLabel}</div>
+      <div style="font-weight:700;color:var(--ink);overflow:hidden;text-overflow:ellipsis;white-space:nowrap" title="${escapeHtml(user.email)}">${escapeHtml(user.name)}</div>
+      <div>${escapeHtml(longDate(todayIso))} &middot; ${escapeHtml(config.TZ)}</div>
+    </div>
+  </aside>
   <div class="content">
     <header class="top">
       <div>

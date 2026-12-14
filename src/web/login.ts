@@ -44,7 +44,7 @@ ${FONTS_HEAD}
 .login-kicker{font-size:12px;font-weight:700;letter-spacing:.16em;text-transform:uppercase;color:var(--red)}
 .login-h1{
   font-family:var(--font-head);font-weight:700;font-size:clamp(48px,10vw,86px);
-  line-height:.82;letter-spacing:-.05em;text-transform:uppercase;margin:6px 0 0;color:var(--ink);
+  line-height:.94;letter-spacing:.045em;word-spacing:.22em;text-transform:uppercase;margin:6px 0 0;color:var(--ink);
 }
 .login-h1 .rf-indent{display:block;padding-left:clamp(28px,8vw,90px)}
 .google-btn{

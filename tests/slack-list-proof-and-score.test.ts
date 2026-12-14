@@ -7,6 +7,7 @@ import { insertProof } from '../src/db/repositories/proofs.js';
 import { getTaskById, upsertTasks } from '../src/db/repositories/tasks.js';
 import { localDateTimeToUtc } from '../src/engine/dates.js';
 import { TaskSweeper } from '../src/engine/sweeper.js';
+import { fetchSlackFileForPreview } from '../src/proof/downloader.js';
 import { ProofPipeline } from '../src/proof/pipeline.js';
 import { PulseSlackClient } from '../src/slack/client.js';
 import { parseSlackListItem, type SlackListRepo } from '../src/slack/list-repo.js';
@@ -207,8 +208,22 @@ describe('Slack List PDF verification, 0-100 AI score, manager alerts & single V
       kind: 'file',
       slackFileId: 'F_PDF_1',
       originalFilename: 'esqyre-deck.pdf',
+      mimeType: 'application/pdf',
+      fileSizeBytes: 245760,
+      note: 'Updated slide deck attached for review.',
       submittedBy: 'U_MANAV',
     });
+    const imgProof = await insertProof(db, {
+      taskId: 'Rec_SCORED',
+      kind: 'file',
+      slackFileId: 'F_IMG_1',
+      originalFilename: 'proof-shot.png',
+      mimeType: 'image/png',
+      fileSizeBytes: 98304,
+      note: 'Screenshot of analytics dashboard.',
+      submittedBy: 'U_MANAV',
+    });
+    void imgProof;
     await appendVerdict(db, {
       proofId: proof.id,
       taskId: 'Rec_SCORED',
@@ -221,6 +236,19 @@ describe('Slack List PDF verification, 0-100 AI score, manager alerts & single V
       summary: 'Good layout, missing final Q1 pricing slide.',
       reasoning: '11 of 12 slides completed cleanly.',
       missing: 'Slide 12 Q1 pricing table',
+    });
+    await appendVerdict(db, {
+      proofId: imgProof.id,
+      taskId: 'Rec_SCORED',
+      tier: 'assisted',
+      outcome: 'needs_review',
+      meetsCriteria: 'partially',
+      confidence: 0.76,
+      aiScore: 76,
+      model: 'gemini-3.8-flash',
+      summary: 'Screenshot shows partial funnel metrics.',
+      reasoning: 'Needs PDF deck confirmation too.',
+      missing: 'Q1 targets',
     });
 
     const slack = new PulseSlackClient({} as never, { dryRun: true, staggerMs: 0, db });
@@ -251,22 +279,34 @@ describe('Slack List PDF verification, 0-100 AI score, manager alerts & single V
     expect(homeRes.body).not.toContain('id="va-dock"');
     expect(homeRes.body).not.toContain('id="va-proof-form"');
 
-    // Raw Form Brutalist Poster design + custom #DB4A2B scrollbar + minimalist topbar (no aside sidebar)
+    // Raw Form Brutalist Poster design + custom #DB4A2B scrollbar + favicon + left sidebar + Dashboard heading
     expect(homeRes.body).toContain('Clash Display');
+    expect(homeRes.body).toContain('/favicon.svg');
     expect(homeRes.body).toContain('#DB4A2B');
     expect(homeRes.body).toContain('#E4E2DD');
     expect(homeRes.body).toContain('::-webkit-scrollbar-thumb');
-    expect(homeRes.body).toContain('rf-poster');
+    expect(homeRes.body).toContain('word-spacing:0.24em');
+    expect(homeRes.body).toContain('<aside class="side">');
+    expect(homeRes.body).toContain('<h1>Dashboard</h1>');
     expect(homeRes.body).toContain('rf-campaign');
     expect(homeRes.body).toContain('rf-foot');
-    expect(homeRes.body).not.toContain('<aside class="side">');
+    expect(homeRes.body).not.toContain('COMMAND<span class="rf-indent">CENTER</span>');
 
-    // Review, Tasks, Audit, and Task Details show Score /100 cleanly without manual web file picker
+    const favRes = await invokeHttp(handler, { method: 'GET', url: '/favicon.svg' });
+    expect(favRes.status).toBe(200);
+    expect(favRes.body).toContain('#DB4A2B');
+
+    // Review, Tasks, Audit, and Task Details show Score /100 AND inline submitted work previews cleanly
     const boardRes = await invokeHttp(handler, { method: 'GET', url: '/app?tab=board', headers });
     expect(boardRes.body).toContain('Score 76/100');
+    expect(boardRes.body).toContain('View work');
 
     const reviewRes = await invokeHttp(handler, { method: 'GET', url: '/app?tab=review', headers });
     expect(reviewRes.body).toContain('Score 76/100');
+    expect(reviewRes.body).toContain('/app/proof-file?taskId=Rec_SCORED&amp;fileId=F_PDF_1');
+    expect(reviewRes.body).toContain('<iframe class="proof-frame"');
+    expect(reviewRes.body).toContain('<img class="proof-img"');
+    expect(reviewRes.body).toContain('Updated slide deck attached for review.');
 
     const auditRes = await invokeHttp(handler, { method: 'GET', url: '/app?tab=audit', headers });
     expect(auditRes.body).toContain('Score 76/100');
@@ -279,6 +319,40 @@ describe('Slack List PDF verification, 0-100 AI score, manager alerts & single V
     expect(detailRes.body).toContain('Score 76/100');
     expect(detailRes.body).toContain('Slack Proof &amp; AI Score (/100)');
     expect(detailRes.body).toContain('Check Slack Proof Now');
+    expect(detailRes.body).toContain('<iframe class="proof-frame"');
+    expect(detailRes.body).toContain('<img class="proof-img"');
+    expect(detailRes.body).toContain('Screenshot of analytics dashboard.');
     expect(detailRes.body).not.toContain('type="file"');
+
+    // Proof file proxy denies unattached Slack file IDs
+    const unauthorizedFile = await invokeHttp(handler, {
+      method: 'GET',
+      url: '/app/proof-file?taskId=Rec_SCORED&fileId=F_NOT_ATTACHED',
+      headers,
+    });
+    expect(unauthorizedFile.status).toBe(404);
+
+    // Proof preview downloader fetches private Slack file with bot token
+    const previewFile = await fetchSlackFileForPreview({
+      fileId: 'F_IMG_1',
+      botToken: 'xoxb-test',
+      web: {
+        files: {
+          info: async () => ({
+            file: {
+              id: 'F_IMG_1',
+              name: 'proof-shot.png',
+              mimetype: 'image/png',
+              size: 4,
+              url_private_download: 'https://files.slack.com/files-pri/T1/proof-shot.png',
+            },
+          }),
+        },
+      } as never,
+      fetchImpl: async () => new Response(Buffer.from([137, 80, 78, 71]), { status: 200 }),
+    });
+    expect(previewFile.filename).toBe('proof-shot.png');
+    expect(previewFile.mimeType).toBe('image/png');
+    expect(previewFile.bytes.byteLength).toBe(4);
   });
 });

@@ -387,13 +387,6 @@ export async function renderHome(ctx: PageCtx): Promise<PageResult> {
     : `<div class="cols">${mainVoiceAgent}${compose}</div>`;
 
   const body = `
-  <section class="rf-poster" aria-label="Workspace masthead">
-    <span class="pill" style="border-color:var(--red);color:var(--red)">AH HOLDINGS // DAILY ACCOUNTABILITY</span>
-    <h1 class="rf-hero-h1">COMMAND<span class="rf-indent">CENTER</span></h1>
-    <p class="muted" style="margin:16px 0 0;max-width:460px;font-size:15px">
-      ${escapeHtml(longDate(todayIso))} &middot; <strong>${openTasks.length}</strong> open tasks &middot; <strong class="tone-overdue">${overdue.length} overdue</strong> across FCB Academy UAE, Esqyre &amp; Fractur.
-    </p>
-  </section>
   ${notice}
   ${topWorkspace}
   ${flowBar}
@@ -416,7 +409,7 @@ export async function renderHome(ctx: PageCtx): Promise<PageResult> {
   </section>`;
 
   return {
-    title: 'Overview',
+    title: 'Dashboard',
     subtitle: `${longDate(todayIso)} · ${openTasks.length} open · ${overdue.length} overdue`,
     actions: `<a class="btn secondary" href="${basePath}?tab=calendar">${icon('calendar', 16)}<span>Open Calendar</span></a>`,
     body,

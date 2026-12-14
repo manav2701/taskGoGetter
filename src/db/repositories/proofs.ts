@@ -123,6 +123,8 @@ export interface PendingReviewItem {
   proofKind: ProofKind;
   slackFileId: string | null;
   originalFilename: string | null;
+  mimeType: string | null;
+  fileSizeBytes: number | null;
   proofUrl: string | null;
   proofNote: string | null;
   submittedBy: string;
@@ -155,6 +157,23 @@ export async function listRecordedProofRefsForTask(
   return { fileIds, urls };
 }
 
+export async function listProofsForTask(
+  db: SqlExecutor,
+  taskId: string,
+): Promise<ProofRecord[]> {
+  const res = await db.query<ProofRow>(
+    `SELECT id, task_id, kind, slack_file_id, sha256, original_filename,
+            mime_type, file_size_bytes, url, note, submitted_by, submitted_at,
+            dm_channel_id, dm_thread_ts
+     FROM proofs
+     WHERE task_id = $1
+     ORDER BY submitted_at DESC, id DESC
+     LIMIT 30`,
+    [taskId],
+  );
+  return res.rows.map(mapProofRow);
+}
+
 export async function listPendingReviewQueue(db: SqlExecutor): Promise<PendingReviewItem[]> {
   const res = await db.query<{
     proof_id: string | number;
@@ -167,6 +186,8 @@ export async function listPendingReviewQueue(db: SqlExecutor): Promise<PendingRe
     proof_kind: ProofKind;
     slack_file_id: string | null;
     original_filename: string | null;
+    mime_type: string | null;
+    file_size_bytes: string | number | null;
     proof_url: string | null;
     proof_note: string | null;
     submitted_by: string;
@@ -193,6 +214,8 @@ export async function listPendingReviewQueue(db: SqlExecutor): Promise<PendingRe
       p.kind AS proof_kind,
       p.slack_file_id,
       p.original_filename,
+      p.mime_type,
+      p.file_size_bytes,
       p.url AS proof_url,
       p.note AS proof_note,
       p.submitted_by,
@@ -229,6 +252,8 @@ export async function listPendingReviewQueue(db: SqlExecutor): Promise<PendingRe
       proofKind: r.proof_kind,
       slackFileId: r.slack_file_id,
       originalFilename: r.original_filename,
+      mimeType: r.mime_type,
+      fileSizeBytes: r.file_size_bytes === null ? null : Number(r.file_size_bytes),
       proofUrl: r.proof_url,
       proofNote: r.proof_note,
       submittedBy: r.submitted_by,

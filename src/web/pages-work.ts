@@ -2,6 +2,7 @@ import { listOpenBlockedEpisodes } from '../db/repositories/blocked.js';
 import { getNudgeSummariesForTasks } from '../db/repositories/nudges.js';
 import { listPeopleWithLoad, type PersonWithLoad } from '../db/repositories/people.js';
 import { listAllRecurringRules } from '../db/repositories/recurring.js';
+import { listProofsForTask } from '../db/repositories/proofs.js';
 import {
   getTaskById,
   listCompletedTasksHistory,
@@ -15,6 +16,7 @@ import {
   COMPANIES,
   TASK_PRIORITIES,
   TASK_STATUSES,
+  type ProofRecord,
   type TaskRecord,
   type TaskStatus,
   type VerdictRecord,
@@ -70,6 +72,136 @@ const FILTERS = [
   { key: 'done', label: 'Include done' },
 ] as const;
 
+function formatFileSize(bytes: number | null | undefined): string {
+  if (!bytes || !Number.isFinite(bytes)) return '';
+  if (bytes < 1024) return `${bytes} B`;
+  if (bytes < 1024 * 1024) return `${Math.round(bytes / 1024)} KB`;
+  return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
+}
+
+function renderSlackFilePreviewCard(input: {
+  basePath: string;
+  taskId: string;
+  fileId: string;
+  filename?: string | null;
+  mimeType?: string | null;
+  fileSizeBytes?: number | null;
+}): string {
+  const name = input.filename || input.fileId;
+  const lowerName = name.toLowerCase();
+  const mime = (input.mimeType ?? '').toLowerCase();
+  const inlineUrl = `${input.basePath}/proof-file?taskId=${encodeURIComponent(input.taskId)}&fileId=${encodeURIComponent(input.fileId)}`;
+  const downloadUrl = `${inlineUrl}&download=1`;
+  const sizeStr = formatFileSize(input.fileSizeBytes);
+
+  const isImg =
+    mime.startsWith('image/') || /\.(png|jpe?g|gif|webp|svg)$/i.test(lowerName);
+  const isPdf = mime === 'application/pdf' || /\.pdf$/i.test(lowerName);
+  const isText =
+    mime.startsWith('text/') ||
+    mime === 'application/json' ||
+    /\.(txt|md|csv|json|log)$/i.test(lowerName);
+  const isVideo = mime.startsWith('video/') || /\.(mp4|webm|mov)$/i.test(lowerName);
+  const isAudio = mime.startsWith('audio/') || /\.(mp3|wav|m4a|ogg)$/i.test(lowerName);
+
+  let viewerHtml = `<div class="small muted">File attached cleanly in Slack. Click <strong>Open</strong> or <strong>Download</strong> to inspect full contents.</div>`;
+  if (isImg) {
+    viewerHtml = `<a href="${escapeHtml(inlineUrl)}" target="_blank" rel="noreferrer noopener"><img class="proof-img" src="${escapeHtml(inlineUrl)}" alt="${escapeHtml(name)}" loading="lazy"></a>`;
+  } else if (isPdf) {
+    viewerHtml = `<iframe class="proof-frame" src="${escapeHtml(inlineUrl)}" title="${escapeHtml(name)}"></iframe>`;
+  } else if (isText) {
+    viewerHtml = `<iframe class="proof-frame" style="height:240px" src="${escapeHtml(inlineUrl)}" title="${escapeHtml(name)}"></iframe>`;
+  } else if (isVideo) {
+    viewerHtml = `<video controls style="max-width:100%;max-height:360px" src="${escapeHtml(inlineUrl)}"></video>`;
+  } else if (isAudio) {
+    viewerHtml = `<audio controls style="width:100%" src="${escapeHtml(inlineUrl)}"></audio>`;
+  }
+
+  return `<div class="proof-preview-card">
+    <div class="proof-preview-head">
+      <span style="min-width:0;overflow:hidden;text-overflow:ellipsis">${escapeHtml(name)}${
+        sizeStr ? ` <span class="muted small">(${escapeHtml(sizeStr)})</span>` : ''
+      }</span>
+      <span class="inline-form">
+        <a class="btn secondary small" href="${escapeHtml(inlineUrl)}" target="_blank" rel="noreferrer noopener">Open</a>
+        <a class="btn small" href="${escapeHtml(downloadUrl)}">${icon('download', 12)}<span>Download</span></a>
+      </span>
+    </div>
+    ${viewerHtml}
+  </div>`;
+}
+
+function renderSubmittedWorkGallery(input: {
+  basePath: string;
+  taskId: string;
+  proofLink?: string | null;
+  proofs: ProofRecord[];
+  fallbackFileIds?: string[];
+}): string {
+  const fileCards: string[] = [];
+  const seenFiles = new Set<string>();
+  const urlItems: string[] = [];
+  const seenUrls = new Set<string>();
+  const notesHtml: string[] = [];
+
+  for (const p of input.proofs) {
+    if (p.slackFileId && !seenFiles.has(p.slackFileId)) {
+      seenFiles.add(p.slackFileId);
+      fileCards.push(
+        renderSlackFilePreviewCard({
+          basePath: input.basePath,
+          taskId: input.taskId,
+          fileId: p.slackFileId,
+          filename: p.originalFilename,
+          mimeType: p.mimeType,
+          fileSizeBytes: p.fileSizeBytes,
+        }),
+      );
+    }
+    const safeUrl = safeExternalHref(p.url);
+    if (safeUrl && !seenUrls.has(safeUrl)) {
+      seenUrls.add(safeUrl);
+      urlItems.push(
+        `<div class="proof-note-box"><strong>Submitted link:</strong> <a href="${escapeHtml(safeUrl)}" target="_blank" rel="noreferrer noopener">${escapeHtml(safeUrl)}</a></div>`,
+      );
+    }
+    if (p.note?.trim()) {
+      notesHtml.push(
+        `<div class="proof-note-box"><strong>Submitted text / note</strong> <span class="muted small">(${escapeHtml(p.submittedAt.toISOString().slice(0, 16).replace('T', ' '))} UTC)</span>:<br>${escapeHtml(p.note.trim())}</div>`,
+      );
+    }
+  }
+
+  for (const fid of input.fallbackFileIds ?? []) {
+    if (!seenFiles.has(fid)) {
+      seenFiles.add(fid);
+      fileCards.push(
+        renderSlackFilePreviewCard({
+          basePath: input.basePath,
+          taskId: input.taskId,
+          fileId: fid,
+        }),
+      );
+    }
+  }
+
+  const safeTaskUrl = safeExternalHref(input.proofLink);
+  if (safeTaskUrl && !seenUrls.has(safeTaskUrl)) {
+    seenUrls.add(safeTaskUrl);
+    urlItems.push(
+      `<div class="proof-note-box"><strong>Submitted link:</strong> <a href="${escapeHtml(safeTaskUrl)}" target="_blank" rel="noreferrer noopener">${escapeHtml(safeTaskUrl)}</a></div>`,
+    );
+  }
+
+  if (fileCards.length === 0 && urlItems.length === 0 && notesHtml.length === 0) {
+    return '<p class="hint" style="margin:6px 0 0">Work proofs are uploaded directly in Slack (attach an image/PDF/file/link on the Slack List task or DM @pulse). Pulse renders the submitted work here and scores it out of 100.</p>';
+  }
+
+  return `${urlItems.join('')}${notesHtml.join('')}${
+    fileCards.length > 0 ? `<div class="proof-preview-grid">${fileCards.join('')}</div>` : ''
+  }`;
+}
+
 export async function renderTaskDetailHtml(input: {
   db: PageCtx['db'];
   basePath: string;
@@ -78,11 +210,12 @@ export async function renderTaskDetailHtml(input: {
   todayIso: string;
 }): Promise<string> {
   const { db, basePath, taskId, backUrl, todayIso } = input;
-  const [task, people, comments, latestVerdict] = await Promise.all([
+  const [task, people, comments, latestVerdict, proofs] = await Promise.all([
     getTaskById(db, taskId),
     listPeopleWithLoad(db, todayIso),
     listTaskComments(db, taskId),
     getLatestTaskVerdict(db, taskId),
+    listProofsForTask(db, taskId),
   ]);
   if (!task) {
     return '<div class="notice warn">Task not found.</div>';
@@ -213,17 +346,15 @@ export async function renderTaskDetailHtml(input: {
         }
       </div>
       ${verdictScoreHtml}
-      ${
-        hasSlackAttachment
-          ? `<div class="small muted" style="margin-top:6px">Slack attachments: ${
-              task.proofFileIds?.length ? task.proofFileIds.map((f) => `<code>${escapeHtml(f)}</code>`).join(' ') : ''
-            } ${
-              safeExternalHref(task.proofLink)
-                ? `<a href="${escapeHtml(safeExternalHref(task.proofLink)!)}" target="_blank" rel="noreferrer noopener">Proof Link</a>`
-                : ''
-            }</div>`
-          : '<p class="hint" style="margin:6px 0 0">Work proofs are uploaded directly in Slack (attach a PDF/file/link on the Slack List task or DM @pulse). Pulse automatically scores submissions out of 100 and notifies the manager.</p>'
-      }
+      <div style="margin-top:10px">
+        ${renderSubmittedWorkGallery({
+          basePath,
+          taskId: task.slackItemId,
+          proofLink: task.proofLink,
+          proofs,
+          fallbackFileIds: task.proofFileIds,
+        })}
+      </div>
     </div>
 
     <div style="border-top:1px solid var(--line);padding-top:14px;display:flex;flex-direction:column;gap:8px">
@@ -266,7 +397,11 @@ function renderTaskRow(
       <div class="title"><a href="${basePath}?tab=board&task=${encodeURIComponent(t.slackItemId)}" data-open-task="${escapeHtml(t.slackItemId)}">${escapeHtml(t.title)}</a></div>
       <div class="sub">${companyBadge(t.company)} ${priorityBadge(t.priority)} ${
         verdict ? scoreBadge(verdict.aiScore, verdict.confidence) : ''
-      }${subs.length > 0 ? ` <span class="pill pill-gray">${subDone}/${subs.length} subtasks</span>` : ''}</div>
+      }${subs.length > 0 ? ` <span class="pill pill-gray">${subDone}/${subs.length} subtasks</span>` : ''}${
+        (t.proofFileIds?.length ?? 0) > 0 || Boolean(t.proofLink)
+          ? ` <a class="pill pill-blue" href="${basePath}?tab=board&task=${encodeURIComponent(t.slackItemId)}" data-open-task="${escapeHtml(t.slackItemId)}">View work</a>`
+          : ''
+      }</div>
       ${t.doneWhen ? `<div class="sub">Done when: ${escapeHtml(t.doneWhen)}</div>` : ''}
     </td>
     <td data-label="Owner"><span class="who">${avatar(owner?.displayName ?? '?', t.ownerSlackId ?? '', owner?.avatarUrl)}${escapeHtml(owner?.displayName ?? 'Unassigned')}</span></td>
@@ -592,13 +727,32 @@ export async function renderReview(ctx: PageCtx): Promise<PageResult> {
       : reviewQueue
           .map((item) => {
             const safeLink = safeExternalHref(item.proofUrl);
-            const evidence = safeLink
-              ? `<a href="${escapeHtml(safeLink)}" target="_blank" rel="noreferrer noopener">Open submitted link</a>`
-              : item.slackFileId
-                ? `Slack file <code>${escapeHtml(item.originalFilename ?? item.slackFileId)}</code>`
-                : item.originalFilename
-                  ? `Uploaded file <code>${escapeHtml(item.originalFilename)}</code>`
-                  : 'Self-declared, with nothing attached';
+            const parts: string[] = [];
+            if (safeLink) {
+              parts.push(
+                `<div class="proof-note-box"><strong>Submitted link:</strong> <a href="${escapeHtml(safeLink)}" target="_blank" rel="noreferrer noopener">${escapeHtml(safeLink)}</a></div>`,
+              );
+            }
+            if (item.proofNote?.trim()) {
+              parts.push(
+                `<div class="proof-note-box"><strong>Submitted text / note:</strong><br>${escapeHtml(item.proofNote.trim())}</div>`,
+              );
+            }
+            if (item.slackFileId) {
+              parts.push(
+                `<div class="proof-preview-grid">${renderSlackFilePreviewCard({
+                  basePath,
+                  taskId: item.taskId,
+                  fileId: item.slackFileId,
+                  filename: item.originalFilename,
+                  mimeType: item.mimeType,
+                  fileSizeBytes: item.fileSizeBytes,
+                })}</div>`,
+              );
+            } else if (item.originalFilename) {
+              parts.push(`Uploaded file <code>${escapeHtml(item.originalFilename)}</code>`);
+            }
+            const evidence = parts.length > 0 ? parts.join('') : 'Self-declared, with nothing attached';
             return `
           <article class="card card-asym">
             <div class="card-head">
@@ -609,13 +763,14 @@ export async function renderReview(ctx: PageCtx): Promise<PageResult> {
               <div class="inline-form">
                 ${scoreBadge(item.aiScore, item.confidence)}
                 <span class="pill ${statusPillClass(item.verdictOutcome)}">${escapeHtml(item.verdictOutcome.replace('_', ' '))}</span>
+                <a class="btn secondary small" href="${basePath}?tab=board&amp;task=${encodeURIComponent(item.taskId)}" data-open-task="${escapeHtml(item.taskId)}">Open Task</a>
               </div>
             </div>
             <dl class="evidence">
               <div><dt>Done when</dt><dd>${escapeHtml(item.doneWhen ?? 'Not specified')}</dd></div>
               <div><dt>What the AI saw</dt><dd>${escapeHtml(item.summary)}</dd></div>
               ${item.missing ? `<div><dt>Missing or unclear</dt><dd>${escapeHtml(item.missing)}</dd></div>` : ''}
-              <div><dt>Evidence</dt><dd>${evidence}</dd></div>
+              <div><dt>Submitted work (shown as-is)</dt><dd>${evidence}</dd></div>
             </dl>
             <div class="review-actions">
               <form method="post" action="${basePath}/review/approve" data-busy>
