@@ -11,6 +11,7 @@ import {
 import { getMonthlyGeminiUsage, listAuditVerdicts } from '../db/repositories/verdicts.js';
 import { getDayStartUtc, getMonthStartUtc } from '../engine/dates.js';
 import { getSlackRosterSyncStatus } from '../slack/roster.js';
+import { buildAssigneeAiWorkPrompt } from '../ai/assignee-prompt.js';
 import { COMPANIES } from '../types/domain.js';
 import { renderNotice, type PageCtx, type PageResult } from './layout.js';
 import { avatar, companyBadge, escapeHtml, icon, scoreBadge, shortDate, timeAgo } from './theme.js';
@@ -283,6 +284,19 @@ export async function renderConnect(ctx: PageCtx): Promise<PageResult> {
     )
     .join('');
 
+  const templatePrompt = buildAssigneeAiWorkPrompt({
+    title: '[Paste Task Title]',
+    company: '[FCB Academy UAE / Esqyre / Fractur]',
+    dueDate: '[YYYY-MM-DD]',
+    priority: 'normal',
+    description: '[Paste brief / context given by your manager]',
+    subtasks: [
+      { title: '[Step 1]', done: false },
+      { title: '[Step 2]', done: false },
+    ],
+    doneWhen: '[Paste Done When proof criteria]',
+  });
+
   return {
     title: 'Claude & Slack',
     subtitle: 'Query tasks, elaborate delegations, send reminders, and verify proof from Claude or Slack',
@@ -324,6 +338,16 @@ export async function renderConnect(ctx: PageCtx): Promise<PageResult> {
         <p class="small" style="margin:0">Anyone in Slack can DM the <strong>@pulse</strong> bot directly or mention <code>@pulse</code> in a channel in plain English (e.g. <em>"What's due for FCB Academy this week?"</em> or <em>"Remind Omar about the Esqyre deck"</em>).</p>
       </section>
     </div>
+    <section class="card">
+      <div class="card-head">
+        <div>
+          <h2>Assignee AI Prompt Template (Downloadable File + Work Transcript)</h2>
+          <span class="muted small">Each task also generates its own pre-filled prompt inside Task Details and Slack DMs (&ldquo;Get AI Work Prompt&rdquo;).</span>
+        </div>
+        <button type="button" class="btn secondary small" data-copy="${escapeHtml(templatePrompt)}">Copy Template</button>
+      </div>
+      <pre class="codebox" style="white-space:pre-wrap;max-height:280px;overflow-y:auto;margin-top:0">${escapeHtml(templatePrompt)}</pre>
+    </section>
     <section class="card">
       <div class="card-head"><h2>Personal API Tokens (Optional for scripts / headless Claude)</h2></div>
       <form method="post" action="${basePath}/mcp/tokens/create" class="inline-form" style="margin-bottom:14px">

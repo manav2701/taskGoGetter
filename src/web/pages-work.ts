@@ -1,3 +1,4 @@
+import { buildAssigneeAiWorkPrompt } from '../ai/assignee-prompt.js';
 import { listOpenBlockedEpisodes } from '../db/repositories/blocked.js';
 import { getNudgeSummariesForTasks } from '../db/repositories/nudges.js';
 import { listPeopleWithLoad, type PersonWithLoad } from '../db/repositories/people.js';
@@ -289,6 +290,11 @@ export async function renderTaskDetailHtml(input: {
       ${latestVerdict.missing ? `<div class="small" style="margin-top:4px"><strong>Missing:</strong> ${escapeHtml(latestVerdict.missing)}</div>` : ''}`
     : '<p class="muted small" style="margin:0">No AI proof evaluation recorded yet.</p>';
 
+  const ownerName = task.ownerSlackId
+    ? people.find((p) => p.slackUserId === task.ownerSlackId)?.displayName ?? null
+    : null;
+  const aiWorkPrompt = buildAssigneeAiWorkPrompt(task, ownerName);
+
   return `
   <div style="display:flex;flex-direction:column;gap:16px">
     <div style="display:flex;flex-wrap:wrap;gap:8px;align-items:center;justify-content:space-between">
@@ -355,6 +361,17 @@ export async function renderTaskDetailHtml(input: {
           fallbackFileIds: task.proofFileIds,
         })}
       </div>
+    </div>
+
+    <div style="border-top:1px solid var(--line);padding-top:14px;display:flex;flex-direction:column;gap:8px">
+      <div style="display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap">
+        <div>
+          <strong style="font-size:14px">Prompt for Assignee&#39;s AI (Downloadable File + Work Transcript)</strong>
+          <div class="muted small">Paste into ChatGPT, Claude, or Gemini so it outputs a downloadable file + full AI work transcript matching this exact brief.</div>
+        </div>
+        <button type="button" class="btn secondary small" data-copy="${escapeHtml(aiWorkPrompt)}">Copy AI Prompt</button>
+      </div>
+      <pre class="codebox" style="white-space:pre-wrap;max-height:220px;overflow-y:auto;margin:0">${escapeHtml(aiWorkPrompt)}</pre>
     </div>
 
     <div style="border-top:1px solid var(--line);padding-top:14px;display:flex;flex-direction:column;gap:8px">

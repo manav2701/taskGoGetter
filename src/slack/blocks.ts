@@ -11,6 +11,7 @@ export const ACTION_IDS = {
   REVIEW_SEND_BACK: 'pulse_review_send_back',
   STILL_BLOCKED: 'pulse_still_blocked',
   UNBLOCKED: 'pulse_unblocked',
+  COPY_AI_PROMPT: 'pulse_copy_ai_prompt',
 } as const;
 
 export const CALLBACK_IDS = {
@@ -94,9 +95,47 @@ export function buildNudgeDmBlocks(task: TaskRecord, rung: EscalationRung): Know
           action_id: ACTION_IDS.NOT_MINE,
           value: payloadValue,
         },
+        {
+          type: 'button',
+          text: { type: 'plain_text', text: 'Get AI Work Prompt' },
+          action_id: ACTION_IDS.COPY_AI_PROMPT,
+          value: payloadValue,
+        },
       ],
     },
   ];
+}
+
+export function buildAssignmentDmBlocks(
+  summaryMarkdown: string,
+  tasks: Array<{ slackItemId: string; slackListId: string; title: string }>,
+): KnownBlock[] {
+  const buttons = tasks.slice(0, 5).map((t) => ({
+    type: 'button' as const,
+    text: {
+      type: 'plain_text' as const,
+      text:
+        tasks.length === 1
+          ? 'Get AI Work Prompt'
+          : `AI Prompt: ${t.title.slice(0, 22)}${t.title.length > 22 ? '…' : ''}`,
+    },
+    action_id: ACTION_IDS.COPY_AI_PROMPT,
+    value: JSON.stringify({ taskId: t.slackItemId, listId: t.slackListId }),
+  }));
+
+  const blocks: KnownBlock[] = [
+    {
+      type: 'section',
+      text: { type: 'mrkdwn', text: summaryMarkdown },
+    },
+  ];
+  if (buttons.length > 0) {
+    blocks.push({
+      type: 'actions',
+      elements: buttons,
+    });
+  }
+  return blocks;
 }
 
 export function buildRung4ChannelBlocks(task: TaskRecord): KnownBlock[] {

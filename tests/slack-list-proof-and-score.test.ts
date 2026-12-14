@@ -322,7 +322,14 @@ describe('Slack List PDF verification, 0-100 AI score, manager alerts & single V
     expect(detailRes.body).toContain('<iframe class="proof-frame"');
     expect(detailRes.body).toContain('<img class="proof-img"');
     expect(detailRes.body).toContain('Screenshot of analytics dashboard.');
+    expect(detailRes.body).toContain('Copy AI Prompt');
+    expect(detailRes.body).toContain('AI WORK &amp; SESSION TRANSCRIPT');
     expect(detailRes.body).not.toContain('type="file"');
+
+    const connectRes = await invokeHttp(handler, { method: 'GET', url: '/app?tab=connect', headers });
+    expect(connectRes.status).toBe(200);
+    expect(connectRes.body).toContain('Assignee AI Prompt Template');
+    expect(connectRes.body).toContain('Copy Template');
 
     // Proof file proxy denies unattached Slack file IDs
     const unauthorizedFile = await invokeHttp(handler, {

@@ -1,4 +1,5 @@
 import type { App } from '@slack/bolt';
+import { buildAssigneeAiWorkPrompt } from '../../ai/assignee-prompt.js';
 import type { AppConfig } from '../../config/env.js';
 import type { SqlExecutor } from '../../db/pool.js';
 import { clearBlockedEpisode, deferBlockedCheckin } from '../../db/repositories/blocked.js';
@@ -154,6 +155,38 @@ export function registerActionHandlers(
       await recordAppEvent(db, {
         level: 'error',
         category: 'action_still_blocked',
+        message: error instanceof Error ? error.message : String(error),
+      });
+    }
+  });
+
+  // "Get AI Work Prompt" — replies in thread with a task-specific prompt that instructs
+  // the owner's AI (ChatGPT/Claude/Gemini) to produce a downloadable file + work transcript.
+  app.action(ACTION_IDS.COPY_AI_PROMPT, async ({ ack, body, action }) => {
+    await ack();
+    if (body.type !== 'block_actions' || action.type !== 'button' || !action.value) return;
+
+    try {
+      const payload = JSON.parse(action.value) as TaskActionPayload;
+      const task = await getTaskById(db, payload.taskId);
+      if (!task) return;
+
+      const promptText = buildAssigneeAiWorkPrompt(task);
+      await slack.postMessage({
+        kind: 'thread',
+        channelId: body.channel?.id,
+        userId: body.channel?.id ? undefined : body.user.id,
+        threadTs: body.message?.ts,
+        text:
+          `:robot_face: *Copy this prompt into ChatGPT / Claude / Gemini* for *${task.title}*:\n` +
+          `\`\`\`\n${promptText}\n\`\`\`\n` +
+          `Once your AI generates the downloadable deliverable file and work transcript, attach them directly to this task in Slack for 0–100 AI scoring.`,
+        contextLabel: `ai_prompt:${task.slackItemId}`,
+      });
+    } catch (error) {
+      await recordAppEvent(db, {
+        level: 'error',
+        category: 'action_copy_ai_prompt',
         message: error instanceof Error ? error.message : String(error),
       });
     }

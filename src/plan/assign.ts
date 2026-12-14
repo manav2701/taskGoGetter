@@ -5,6 +5,7 @@ import { getTaskDraft, markTaskDraftConsumed } from '../db/repositories/drafts.j
 import { upsertTasks } from '../db/repositories/tasks.js';
 import { recordAppEvent } from '../db/repositories/telemetry.js';
 import { isValidIsoDate } from '../engine/dates.js';
+import { buildAssignmentDmBlocks } from '../slack/blocks.js';
 import type { PulseSlackClient } from '../slack/client.js';
 import type { SlackListRepo } from '../slack/list-repo.js';
 import {
@@ -242,13 +243,18 @@ export async function createAndNotifyTasks(deps: {
         .join('\n');
 
       try {
+        const dmText =
+          `<@${actorId}> assigned you ${tasks.length === 1 ? 'a new task' : `${tasks.length} new tasks`}:\n` +
+          `${lines}\n\n` +
+          `When finished, upload your proof directly in Slack (attach a file/PDF or link to the Slack List row, or click *Mark done* in reminders) for AI scoring.`;
         await slack.postMessage({
           kind: 'dm',
           userId: ownerId,
-          text:
-            `<@${actorId}> assigned you ${tasks.length === 1 ? 'a new task' : `${tasks.length} new tasks`}:\n` +
-            `${lines}\n\n` +
-            `When finished, upload your proof directly in Slack (attach a file/PDF or link to the Slack List row, or click *Mark done* in reminders) for AI scoring.`,
+          text: dmText,
+          blocks: buildAssignmentDmBlocks(
+            dmText,
+            tasks.map((t) => ({ slackItemId: t.slackItemId, slackListId: listId, title: t.title })),
+          ),
           contextLabel: contextTag,
         });
         ownersNotified += 1;
