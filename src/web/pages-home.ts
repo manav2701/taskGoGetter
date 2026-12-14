@@ -192,8 +192,8 @@ function renderPlanReview(
 function renderComposer(ctx: PageCtx, people: PersonWithLoad[]): string {
   const { basePath } = ctx;
   const [a, b] = firstNames(people);
-  const ex1 = `${a} to find sponsorship contacts for FCB Academy UAE by Thursday, and ${b} to finalize the Esquire deck by Sunday.`;
-  const ex2 = `Fracture launch audit: check all partner links and prepare Q1 checklist by next Tuesday.`;
+  const ex1 = `${a} to find sponsorship contacts for FCB Academy UAE by Thursday, and ${b} to finalize the Esqyre deck by Sunday.`;
+  const ex2 = `Fractur launch audit: check all partner links and prepare Q1 checklist by next Tuesday.`;
   return `
   <section class="browser-box composer" id="compose">
     <div class="browser-bar">
@@ -215,8 +215,8 @@ function renderComposer(ctx: PageCtx, people: PersonWithLoad[]): string {
         <select name="defaultPriority" aria-label="Default priority">${priorityOptions('normal')}</select>
       </div>
       <div class="examples" aria-label="Examples">
-        <button type="button" class="example" data-example="${escapeHtml(ex1)}">Try: FCB Academy + Esquire</button>
-        <button type="button" class="example" data-example="${escapeHtml(ex2)}">Try: Fracture audit</button>
+        <button type="button" class="example" data-example="${escapeHtml(ex1)}">Try: FCB Academy + Esqyre</button>
+        <button type="button" class="example" data-example="${escapeHtml(ex2)}">Try: Fractur audit</button>
       </div>
       <div class="composer-bar">
         <div class="left" data-recorder data-state="idle" data-base="${escapeHtml(basePath)}">
@@ -284,14 +284,14 @@ export async function renderHome(ctx: PageCtx): Promise<PageResult> {
   <div class="marquee-bar" aria-hidden="true">
     <div class="marquee-track">
       <span>FCB ACADEMY UAE</span><span>&#9889;</span>
-      <span>ESQUIRE</span><span>&#9889;</span>
-      <span>FRACTURE</span><span>&#9889;</span>
+      <span>ESQYRE</span><span>&#9889;</span>
+      <span>FRACTUR</span><span>&#9889;</span>
       <span>SLACK LIST SYNC</span><span>&#9889;</span>
       <span>CLAUDE MCP SERVER</span><span>&#9889;</span>
       <span>GEMINI LIVE VOICE AGENT</span><span>&#9889;</span>
       <span>FCB ACADEMY UAE</span><span>&#9889;</span>
-      <span>ESQUIRE</span><span>&#9889;</span>
-      <span>FRACTURE</span><span>&#9889;</span>
+      <span>ESQYRE</span><span>&#9889;</span>
+      <span>FRACTUR</span><span>&#9889;</span>
       <span>SLACK LIST SYNC</span><span>&#9889;</span>
       <span>CLAUDE MCP SERVER</span><span>&#9889;</span>
       <span>GEMINI LIVE VOICE AGENT</span><span>&#9889;</span>
@@ -299,7 +299,7 @@ export async function renderHome(ctx: PageCtx): Promise<PageResult> {
   </div>`;
 
   const bentoTone = (co: string): string =>
-    co === 'FCB Academy UAE' ? 'b-sage' : co === 'Esquire' ? 'b-yellow' : 'b-dark';
+    co === 'FCB Academy UAE' ? 'b-sage' : co === 'Esqyre' ? 'b-yellow' : 'b-dark';
 
   const companyCards = COMPANIES.map((co) => {
     const coTasks = openTasks.filter((t) => t.company === co);
@@ -329,7 +329,7 @@ export async function renderHome(ctx: PageCtx): Promise<PageResult> {
     const days = daysBetween(t.dueDate ?? todayIso, todayIso);
     attention.push(`<li>
       <div class="main"><span class="title"><a href="#" data-open-task="${escapeHtml(t.slackItemId)}">${escapeHtml(t.title)}</a></span>
-        <span class="who small muted">${companyBadge(t.company)} ${avatar(owner?.displayName ?? '?', t.ownerSlackId ?? '')}${escapeHtml(owner?.displayName ?? 'Unassigned')}</span></div>
+        <span class="who small muted">${companyBadge(t.company)} ${avatar(owner?.displayName ?? '?', t.ownerSlackId ?? '', owner?.avatarUrl)}${escapeHtml(owner?.displayName ?? 'Unassigned')}</span></div>
       <div class="meta tone-overdue">${days}d late</div>
     </li>`);
   }

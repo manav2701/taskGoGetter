@@ -84,6 +84,13 @@ export function renderNotice(query: URLSearchParams, config: AppConfig): string 
     case 'contacts_saved':
       text = `${n > 0 ? `${n} ` : ''}contact${n === 1 ? '' : 's'} saved to the directory.`;
       break;
+    case 'roster_synced':
+      text = `Synced ${n} Slack user profile${n === 1 ? '' : 's'} into Pulse.`;
+      break;
+    case 'roster_sync_err':
+      tone = 'warn';
+      text = 'Could not sync all Slack profiles right now. Check Slack bot scopes or Health logs.';
+      break;
     case 'token_created':
       text = 'Personal Claude MCP token created. Copy it now—it will not be shown again.';
       break;
@@ -183,7 +190,7 @@ function renderVoiceDock(openTasks: TaskRecord[]): string {
     </div>
     <div class="va-meter"><div id="va-meter-bar"></div></div>
     <div class="va-log" id="va-log">
-      <p class="va-msg pulse">Hi! Ask me to delegate &amp; elaborate tasks, check FCB Academy / Esquire / Fracture schedules, send Slack reminders, or upload proof of work.</p>
+      <p class="va-msg pulse">Hi! Ask me to delegate &amp; elaborate tasks, check FCB Academy / Esqyre / Fractur schedules, send Slack reminders, or upload proof of work.</p>
     </div>
     <div class="va-proof" id="va-proof-panel" hidden>
       <div class="small" style="font-weight:650">Upload proof of work</div>

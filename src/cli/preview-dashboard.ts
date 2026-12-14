@@ -82,9 +82,9 @@ function previewConfig(): AppConfig {
     DASHBOARD_SECRET: 'preview-dashboard-secret-at-least-16-chars',
     GOOGLE_CLIENT_ID: undefined,
     GOOGLE_CLIENT_SECRET: undefined,
-    ALLOWED_EMAIL_DOMAINS: 'fracture.co,fcpathway.com,esquire.com',
+    ALLOWED_EMAIL_DOMAINS: 'fractur.co,fcpathway.com,esqyre.com',
     ALLOWED_EMAILS: '',
-    allowedEmailDomains: ['fracture.co', 'fcpathway.com', 'esquire.com'],
+    allowedEmailDomains: ['fractur.co', 'fcpathway.com', 'esqyre.com'],
     allowedEmails: [],
     TZ,
     DRY_RUN: true,
@@ -112,31 +112,31 @@ async function seed(db: SqlExecutor): Promise<void> {
       displayName: 'Sarah',
       realName: 'Sarah Ali',
       email: 'sarah@fcpathway.com',
-      companies: ['FCB Academy UAE', 'Fracture'],
+      companies: ['FCB Academy UAE', 'Fractur'],
       roleTitle: 'Partnerships Lead',
     },
     {
       slackUserId: 'U_OMAR',
       displayName: 'Omar',
       realName: 'Omar Haddad',
-      email: 'omar@esquire.com',
-      companies: ['Esquire', 'Fracture'],
+      email: 'omar@esqyre.com',
+      companies: ['Esqyre', 'Fractur'],
       roleTitle: 'Operations Manager',
     },
     {
       slackUserId: 'U_LAYLA',
       displayName: 'Layla',
       realName: 'Layla Nasser',
-      email: 'layla@fracture.co',
-      companies: ['FCB Academy UAE', 'Esquire', 'Fracture'],
+      email: 'layla@fractur.co',
+      companies: ['FCB Academy UAE', 'Esqyre', 'Fractur'],
       roleTitle: 'Creative Director',
     },
     {
       slackUserId: 'U_MANAGER',
       displayName: 'Manav Mehta',
       realName: 'Manav Mehta',
-      email: 'manav@fracture.co',
-      companies: ['FCB Academy UAE', 'Esquire', 'Fracture'],
+      email: 'manav@fractur.co',
+      companies: ['FCB Academy UAE', 'Esqyre', 'Fractur'],
       roleTitle: 'Managing Partner',
     },
   ]);
@@ -146,15 +146,15 @@ async function seed(db: SqlExecutor): Promise<void> {
     email: 'sarah@fcpathway.com',
     phone: '+971 50 555 0101',
     roleTitle: 'Partnerships Lead',
-    companies: ['FCB Academy UAE', 'Fracture'],
+    companies: ['FCB Academy UAE', 'Fractur'],
     slackUserId: 'U_SARAH',
   });
   await upsertContact(db, {
     name: 'Omar Haddad',
-    email: 'omar@esquire.com',
+    email: 'omar@esqyre.com',
     phone: '+971 50 555 0202',
     roleTitle: 'Operations Manager',
-    companies: ['Esquire', 'Fracture'],
+    companies: ['Esqyre', 'Fractur'],
     slackUserId: 'U_OMAR',
   });
   await upsertContact(db, {
@@ -188,11 +188,11 @@ async function seed(db: SqlExecutor): Promise<void> {
     },
     {
       slackItemId: 'Rec_DUE_TODAY',
-      title: 'Ship Esquire Q1 brand partnership deck',
+      title: 'Ship Esqyre Q1 brand partnership deck',
       ownerSlackId: 'U_OMAR',
       dueDate: today,
       status: 'In progress' as const,
-      company: 'Esquire',
+      company: 'Esqyre',
       priority: 'high' as const,
       description: 'Update commercial slides and Q1 media kit pricing.',
       subtasks: [
@@ -203,11 +203,11 @@ async function seed(db: SqlExecutor): Promise<void> {
     },
     {
       slackItemId: 'Rec_SUBMITTED',
-      title: 'Fracture client onboarding checklist & NDA',
+      title: 'Fractur client onboarding checklist & NDA',
       ownerSlackId: 'U_OMAR',
       dueDate: day(1),
       status: 'Submitted' as const,
-      company: 'Fracture',
+      company: 'Fractur',
       priority: 'normal' as const,
       doneWhen: 'All 12 onboarding items checked and signed NDA attached',
     },
@@ -223,21 +223,21 @@ async function seed(db: SqlExecutor): Promise<void> {
     },
     {
       slackItemId: 'Rec_UPCOMING',
-      title: 'Design Fracture & Esquire joint showcase invite',
+      title: 'Design Fractur & Esqyre joint showcase invite',
       ownerSlackId: 'U_LAYLA',
       dueDate: day(6),
       status: 'Not started' as const,
-      company: 'Fracture',
+      company: 'Fractur',
       priority: 'normal' as const,
       doneWhen: 'Figma link with mobile + desktop invite variations',
     },
     {
       slackItemId: 'Rec_DONE_1',
-      title: 'Publish Esquire winter campaign landing page',
+      title: 'Publish Esqyre winter campaign landing page',
       ownerSlackId: 'U_OMAR',
       dueDate: day(-5),
       status: 'Done' as const,
-      company: 'Esquire',
+      company: 'Esqyre',
       priority: 'normal' as const,
       doneWhen: 'Live URL returning 200 with sign-up form',
     },
@@ -396,10 +396,10 @@ async function main(): Promise<void> {
     const ownerHint = knownNames.find((n) => new RegExp(`\\b${n.toLowerCase()}\\b`).test(lower)) ?? '';
     const company = /fcb|academy|bayern|fcpathway/.test(lower)
       ? 'FCB Academy UAE'
-      : /esquire/.test(lower)
-        ? 'Esquire'
-        : /fracture/.test(lower)
-          ? 'Fracture'
+      : /esqyre|esquire/.test(lower)
+        ? 'Esqyre'
+        : /fractur|fracture/.test(lower)
+          ? 'Fractur'
           : '';
     const isShort = rawReq.length < 110;
     const isLeads = /\blead|\bsponsor|\bcontact/.test(lower);

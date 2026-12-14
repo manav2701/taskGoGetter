@@ -56,7 +56,12 @@ export function icon(name: string, size = 18): string {
 /** 10x10 (40px) black square containing a #ffe17c lightning bolt. */
 export const BRAND_MARK = `<span class="brand-box" aria-hidden="true"><svg width="20" height="20" viewBox="0 0 24 24" fill="#ffe17c" stroke="#ffe17c" stroke-width="1.5" stroke-linejoin="round"><polygon points="13 2 3 14 12 14 11 22 21 10 12 10 13 2"/></svg></span>`;
 
-export function avatar(name: string, _id = ''): string {
+export function avatar(name: string, _id = '', avatarUrl?: string | null): string {
+  const safeSrc =
+    typeof avatarUrl === 'string' && /^https:\/\//i.test(avatarUrl) ? avatarUrl : null;
+  if (safeSrc) {
+    return `<img class="avatar-img" src="${escapeHtml(safeSrc)}" alt="${escapeHtml(name)}">`;
+  }
   const label = name.trim() || '?';
   const initials = label
     .split(/\s+/)
@@ -70,8 +75,8 @@ export function avatar(name: string, _id = ''): string {
 export function companySlug(company: string | null | undefined): string {
   const s = (company ?? '').toLowerCase();
   if (s.includes('fcb')) return 'fcb';
-  if (s.includes('esquire') || s.includes('esqyre')) return 'esquire';
-  if (s.includes('fracture') || s.includes('fractur')) return 'fracture';
+  if (s.includes('esqyre') || s.includes('esquire')) return 'esqyre';
+  if (s.includes('fractur') || s.includes('fracture')) return 'fractur';
   return 'none';
 }
 
@@ -319,8 +324,8 @@ main{display:flex;flex-direction:column;gap:22px;padding:16px 28px 96px;max-widt
 
 .co-pill{display:inline-flex;align-items:center;gap:5px;padding:2px 9px;border:2px solid #000;border-radius:8px;font-size:11.5px;font-weight:800;white-space:nowrap}
 .co-fcb{background:var(--sage);color:#000}
-.co-esquire{background:var(--yellow);color:#000}
-.co-fracture{background:var(--dark-gray);color:#fff}
+.co-esqyre,.co-esquire{background:var(--yellow);color:#000}
+.co-fractur,.co-fracture{background:var(--dark-gray);color:#fff}
 .co-none{background:#fff;color:#000}
 
 /* 3-Column Bento Grid for Companies */
@@ -383,6 +388,8 @@ a.stat:hover{transform:translate(4px,4px);box-shadow:0 0 0 0 #000;background:var
 .stat.alert .value{color:#000}
 
 .avatar{display:inline-grid;place-items:center;width:28px;height:28px;border-radius:8px;border:2px solid #000;background:var(--yellow);color:#000;font-size:11px;font-weight:800;flex:none}
+.avatar-img{width:34px;height:34px;object-fit:cover;border-radius:8px;border:2px solid #000;flex:none;background:var(--yellow)}
+.profile-tags{display:flex;flex-wrap:wrap;gap:5px;margin-top:5px}
 .who{display:inline-flex;align-items:center;gap:8px;min-width:0}
 .notice{display:flex;align-items:flex-start;gap:10px;padding:13px 16px;border:2px solid #000;border-radius:var(--r-btn);box-shadow:var(--shadow-4);font-weight:700}
 .notice.ok{background:var(--sage);color:#000}
@@ -483,9 +490,9 @@ textarea{resize:vertical;min-height:74px}
 .cal-chip{display:flex;flex-direction:column;gap:2px;padding:6px 8px;border-radius:8px;font-size:12px;border:2px solid #000;background:#fff;color:#000;text-align:left;cursor:pointer;text-decoration:none;box-shadow:2px 2px 0 0 #000;transition:all .14s var(--ease)}
 .cal-chip:hover{transform:translate(2px,2px);box-shadow:0 0 0 0 #000;opacity:1}
 .cal-chip.co-fcb{background:var(--sage)}
-.cal-chip.co-esquire{background:var(--yellow)}
-.cal-chip.co-fracture{background:var(--dark-gray);color:#fff}
-.cal-chip.co-fracture .cal-chip-meta{color:var(--sage)}
+.cal-chip.co-esqyre,.cal-chip.co-esquire{background:var(--yellow)}
+.cal-chip.co-fractur,.cal-chip.co-fracture{background:var(--dark-gray);color:#fff}
+.cal-chip.co-fractur .cal-chip-meta,.cal-chip.co-fracture .cal-chip-meta{color:var(--sage)}
 .cal-chip.is-overdue{outline:2px solid #000;border-style:dashed}
 .cal-chip.is-done{opacity:.55;text-decoration:line-through}
 .cal-chip-title{font-weight:700;line-height:1.25;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden}

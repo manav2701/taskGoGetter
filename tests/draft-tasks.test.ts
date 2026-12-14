@@ -16,18 +16,18 @@ const roster: PersonRecord[] = [
     tz: 'Asia/Dubai',
     active: true,
     onLeaveUntil: null,
-    companies: ['FCB Academy UAE', 'Fracture'],
+    companies: ['FCB Academy UAE', 'Fractur'],
     updatedAt: new Date(),
   },
   {
     slackUserId: 'U01OMAR002',
     displayName: 'Omar',
     realName: 'Omar Khan',
-    email: 'omar@esquire.com',
+    email: 'omar@esqyre.com',
     tz: 'Asia/Dubai',
     active: true,
     onLeaveUntil: null,
-    companies: ['Esquire'],
+    companies: ['Esqyre'],
     updatedAt: new Date(),
   },
   {
@@ -73,12 +73,12 @@ describe('AI task drafting, elaboration & company matching', () => {
     expect(resolveOwnerFromRoster('Sarah', roster, contacts)).toEqual({
       userId: 'U01SARAH01',
       note: null,
-      inferredCompanies: ['FCB Academy UAE', 'Fracture'],
+      inferredCompanies: ['FCB Academy UAE', 'Fractur'],
     });
     expect(resolveOwnerFromRoster('<@U01OMAR002>', roster, contacts)).toEqual({
       userId: 'U01OMAR002',
       note: null,
-      inferredCompanies: ['Esquire'],
+      inferredCompanies: ['Esqyre'],
     });
     expect(resolveOwnerFromRoster('partners@fcpathway.com', roster, contacts)).toEqual({
       userId: 'U01SARAH01',
@@ -129,7 +129,7 @@ describe('AI task drafting, elaboration & company matching', () => {
               confidence: 0.94,
             },
             {
-              title: 'Prep Esquire pitch deck',
+              title: 'Prep Esqyre pitch deck',
               owner_hint: 'Omar',
               due_date: '2026-12-01', // past relative to 2026-12-07!
               company: '',
@@ -161,9 +161,9 @@ describe('AI task drafting, elaboration & company matching', () => {
     expect(res.proposals[0]?.subtasks).toHaveLength(3);
     expect(res.proposals[0]?.dueDate).toBe('2026-12-10');
 
-    // Omar belongs exclusively to Esquire, so company infers automatically!
+    // Omar belongs exclusively to Esqyre, so company infers automatically!
     expect(res.proposals[1]?.resolvedOwnerId).toBe('U01OMAR002');
-    expect(res.proposals[1]?.company).toBe('Esquire');
+    expect(res.proposals[1]?.company).toBe('Esqyre');
     expect(res.proposals[1]?.dueDate).toBeNull();
     expect(res.proposals[1]?.dateNote).toMatch(/past/i);
   });

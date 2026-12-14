@@ -10,9 +10,10 @@ import {
 } from '../db/repositories/telemetry.js';
 import { getMonthlyGeminiUsage, listAuditVerdicts } from '../db/repositories/verdicts.js';
 import { getDayStartUtc, getMonthStartUtc } from '../engine/dates.js';
+import { getSlackRosterSyncStatus } from '../slack/roster.js';
 import { COMPANIES } from '../types/domain.js';
 import { renderNotice, type PageCtx, type PageResult } from './layout.js';
-import { avatar, companyBadge, escapeHtml, icon, shortDate } from './theme.js';
+import { avatar, companyBadge, escapeHtml, icon, shortDate, timeAgo } from './theme.js';
 import { safeExternalHref, statusPillClass } from './pages-work.js';
 
 export async function renderAudit(ctx: PageCtx): Promise<PageResult> {
@@ -52,12 +53,13 @@ export async function renderAudit(ctx: PageCtx): Promise<PageResult> {
 }
 
 export async function renderPeople(ctx: PageCtx): Promise<PageResult> {
-  const { basePath, db, todayIso, query } = ctx;
+  const { basePath, db, now, todayIso, query } = ctx;
   const companyFilter = query.get('company')?.trim() || '';
 
-  const [allPeople, contacts] = await Promise.all([
+  const [allPeople, contacts, syncStatus] = await Promise.all([
     listPeopleWithLoad(db, todayIso),
     listContacts(db, companyFilter || undefined),
+    getSlackRosterSyncStatus(db),
   ]);
 
   const people = companyFilter
@@ -85,11 +87,41 @@ export async function renderPeople(ctx: PageCtx): Promise<PageResult> {
         }>${escapeHtml(co.replace(' UAE', ''))}</label>`;
       }).join('');
 
+      const customBadges = Object.values(p.customFields ?? {})
+        .slice(0, 8)
+        .map(
+          (f) =>
+            `<span class="pill pill-gray" title="${escapeHtml(f.label)}">${escapeHtml(f.label)}: ${escapeHtml(f.value)}</span>`,
+        );
+      if (p.department) {
+        customBadges.unshift(`<span class="pill pill-green">Dept: ${escapeHtml(p.department)}</span>`);
+      }
+      if (p.startDate) {
+        customBadges.push(`<span class="pill pill-gray">Joined: ${escapeHtml(p.startDate)}</span>`);
+      }
+      if (p.pronouns) {
+        customBadges.push(`<span class="pill pill-gray">${escapeHtml(p.pronouns)}</span>`);
+      }
+
+      const roleBadge = p.isOwner
+        ? '<span class="pill pill-amber">Owner</span>'
+        : p.isAdmin
+          ? '<span class="pill">Admin</span>'
+          : '';
+      const statusLine = p.statusText
+        ? `<div class="sub">${escapeHtml([p.statusEmoji, p.statusText].filter(Boolean).join(' '))}</div>`
+        : '';
+
       return `<tr>
         <td data-label="Person">
-          <span class="who">${avatar(p.displayName, p.slackUserId)}<span>
-            <span class="title">${escapeHtml(p.displayName)}</span>
-            <span class="sub">${escapeHtml(p.email ?? '')}${p.roleTitle ? ` · ${escapeHtml(p.roleTitle)}` : ''}</span>
+          <span class="who" style="align-items:flex-start">${avatar(p.displayName, p.slackUserId, p.avatarUrl)}<span>
+            <span class="title">${escapeHtml(p.displayName)}${
+              p.realName && p.realName !== p.displayName ? ` <span class="muted small">(${escapeHtml(p.realName)})</span>` : ''
+            } ${roleBadge}</span>
+            <div class="sub">${p.handle ? `@${escapeHtml(p.handle)} · ` : ''}${escapeHtml(p.roleTitle ?? 'No Slack title')}${p.email ? ` · ${escapeHtml(p.email)}` : ''}${p.phone ? ` · ${escapeHtml(p.phone)}` : ''}</div>
+            <div class="sub">${escapeHtml(p.tzLabel || p.tz)}</div>
+            ${statusLine}
+            ${customBadges.length > 0 ? `<div class="profile-tags">${customBadges.join('')}</div>` : ''}
           </span></span>
         </td>
         <td data-label="Load" class="num">${p.openTaskCount} open${p.overdueTaskCount > 0 ? ` <span class="pill pill-red">${p.overdueTaskCount} late</span>` : ''}</td>
@@ -98,8 +130,9 @@ export async function renderPeople(ctx: PageCtx): Promise<PageResult> {
             <input type="hidden" name="userId" value="${escapeHtml(p.slackUserId)}">
             <div class="checks-row">${coCheckboxes}</div>
             <div class="inline-form">
-              <input type="text" name="roleTitle" value="${escapeHtml(p.roleTitle ?? '')}" placeholder="Role / title" style="width:150px;padding:5px 8px;font-size:13px">
-              <input type="text" name="altEmails" value="${escapeHtml((p.altEmails ?? []).join(', '))}" placeholder="Work email(s) for Google SSO" style="width:210px;padding:5px 8px;font-size:13px">
+              <input type="text" name="roleTitle" value="${escapeHtml(p.roleTitle ?? '')}" placeholder="Role / title" style="width:140px;padding:5px 8px;font-size:13px">
+              <input type="text" name="phone" value="${escapeHtml(p.phone ?? '')}" placeholder="Phone" style="width:125px;padding:5px 8px;font-size:13px">
+              <input type="text" name="altEmails" value="${escapeHtml((p.altEmails ?? []).join(', '))}" placeholder="Work email(s) for Google SSO" style="width:195px;padding:5px 8px;font-size:13px">
               <button type="submit" class="btn secondary small">Save</button>
             </div>
           </form>
@@ -115,6 +148,16 @@ export async function renderPeople(ctx: PageCtx): Promise<PageResult> {
       </tr>`;
     })
     .join('');
+
+  const syncMetaText = syncStatus.syncedAt
+    ? `Last synced ${escapeHtml(timeAgo(new Date(syncStatus.syncedAt), now))} · ${syncStatus.syncedCount} team members · ${syncStatus.profilesEnrichedCount} with full Slack custom profile fields`
+    : 'Slack roster has not been synced yet.';
+  const scopeWarn =
+    syncStatus.missingScopes.length > 0
+      ? `<div class="notice warn" role="status">${icon('alert')}<span>To import optional fields not yet exposed by Slack, add Bot Scope${syncStatus.missingScopes.length === 1 ? '' : 's'} ${syncStatus.missingScopes
+          .map((s) => `<code>${escapeHtml(s)}</code>`)
+          .join(' ')} under <strong>OAuth &amp; Permissions</strong> in Slack and reinstall to workspace, then click <strong>Sync Slack Profiles</strong>.</span></div>`
+      : '';
 
   const slackOpts = allPeople
     .map((p) => `<option value="${escapeHtml(p.slackUserId)}">${escapeHtml(p.displayName)}</option>`)
@@ -142,14 +185,19 @@ export async function renderPeople(ctx: PageCtx): Promise<PageResult> {
 
   return {
     title: 'People & Contacts',
-    subtitle: 'Map shared and dedicated contacts across FCB Academy UAE, Esquire, and Fracture',
+    subtitle: 'Full Slack profiles, shared company roles across FCB Academy UAE, Esqyre, and Fractur',
+    actions: `<form method="post" action="${basePath}/people/sync" style="margin:0"><button type="submit" class="btn">${icon('plus', 15)}<span>Sync Slack Profiles</span></button></form>`,
     body: `
     ${renderNotice(query, ctx.config)}
+    ${scopeWarn}
     <div class="chips">${companyTabs}</div>
     <section class="card">
-      <div class="card-head"><h2>Slack Workspace Team (${people.length})</h2><span class="muted small">Assign companies and Google workspace emails so tasks &amp; SSO align automatically.</span></div>
+      <div class="card-head">
+        <h2>Slack Workspace Profiles (${people.length})</h2>
+        <span class="muted small">${syncMetaText}</span>
+      </div>
       <div class="table-wrap"><table class="stack">
-        <thead><tr><th>Person</th><th>Load</th><th>Companies &amp; Profile</th><th>On leave until</th></tr></thead>
+        <thead><tr><th>Person &amp; Slack Profile</th><th>Load</th><th>Companies &amp; Overrides</th><th>On leave until</th></tr></thead>
         <tbody>${teamRows || '<tr><td colspan="4" class="muted">No team members match this filter.</td></tr>'}</tbody>
       </table></div>
     </section>
@@ -178,7 +226,7 @@ export async function renderPeople(ctx: PageCtx): Promise<PageResult> {
         <div class="card-head"><h2>Bulk Paste Contacts</h2></div>
         <form method="post" action="${basePath}/contacts/import" style="display:flex;flex-direction:column;gap:10px">
           <label class="f">Paste lines (<code>Name, Email, Role, Companies</code>)
-            <textarea name="bulkText" rows="5" required placeholder="Ali Khan, ali@fcpathway.com, Sponsorship Manager, FCB Academy UAE; Fracture&#10;Maya Patel, maya@esqyre.com, Operations, Esquire"></textarea>
+            <textarea name="bulkText" rows="5" required placeholder="Ali Khan, ali@fcpathway.com, Sponsorship Manager, FCB Academy UAE; Fractur&#10;Maya Patel, maya@esqyre.com, Operations, Esqyre"></textarea>
           </label>
           <label class="f">Default company (if omitted on a line)
             <select name="defaultCompany"><option value="">None</option>${COMPANIES.map((c) => `<option value="${escapeHtml(c)}">${escapeHtml(c)}</option>`).join('')}</select>
@@ -258,7 +306,7 @@ export async function renderConnect(ctx: PageCtx): Promise<PageResult> {
           <button type="button" class="btn secondary small" data-copy="claude mcp add --transport http pulse ${escapeHtml(mcpUrl)}">Copy command</button>
         </div>
         <h3 style="font-size:15px;margin:18px 0 6px">In-Slack AI Assistant</h3>
-        <p class="small" style="margin:0">Anyone in Slack can DM the <strong>@pulse</strong> bot directly or mention <code>@pulse</code> in a channel in plain English (e.g. <em>"What's due for FCB Academy this week?"</em> or <em>"Remind Omar about the Esquire deck"</em>).</p>
+        <p class="small" style="margin:0">Anyone in Slack can DM the <strong>@pulse</strong> bot directly or mention <code>@pulse</code> in a channel in plain English (e.g. <em>"What's due for FCB Academy this week?"</em> or <em>"Remind Omar about the Esqyre deck"</em>).</p>
       </section>
     </div>
     <section class="card">

@@ -96,6 +96,8 @@ async function main(): Promise<void> {
   await app.start();
   console.info('[bolt] Socket Mode connected');
 
+  void sweeper.syncWorkspaceRosterIfStale(new Date(), true);
+
   const scheduler = new PulseScheduler({ config, db, slack, sweeper });
   scheduler.start();
   console.info(`[scheduler] active (cron=${config.SWEEP_CRON}, tz=${config.TZ})`);

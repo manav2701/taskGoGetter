@@ -26,7 +26,7 @@ export const DraftTasksSchema = z.object({
           .string()
           .optional()
           .default('')
-          .describe('One of: FCB Academy UAE, Esquire, Fracture, or empty string if unclear'),
+          .describe('One of: FCB Academy UAE, Esqyre, Fractur, or empty string if unclear'),
         priority: z
           .enum(['urgent', 'high', 'normal', 'low'])
           .optional()
@@ -97,15 +97,17 @@ export function resolveOwnerFromRoster(
 
   const normHint = normalizeToken(raw);
 
-  // 1. Exact match on displayName, realName, or email local-part
+  // 1. Exact match on displayName, realName, Slack handle, or email local-part
   const exactMatches = activeRoster.filter((p) => {
     const dn = normalizeToken(p.displayName);
     const rn = normalizeToken(p.realName ?? '');
+    const handle = normalizeToken(p.handle ?? '');
     const emailPrefix = normalizeToken((p.email ?? '').split('@')[0] ?? '');
     const emailFull = normalizeToken(p.email ?? '');
     return (
       dn === normHint ||
       rn === normHint ||
+      (handle && handle === normHint) ||
       emailFull === normHint ||
       (emailPrefix && emailPrefix === normHint)
     );
@@ -237,9 +239,14 @@ export async function draftTasksFromPrompt(input: {
     .slice(0, 80)
     .map((p) => {
       const cos = p.companies?.length ? ` [${p.companies.join(', ')}]` : '';
-      const role = p.roleTitle ? ` - ${p.roleTitle}` : '';
+      const role = [p.roleTitle, p.department].filter(Boolean).join(' / ');
+      const roleStr = role ? ` - ${role}` : '';
       const real = p.realName && p.realName !== p.displayName ? ` (${p.realName})` : '';
-      return `${p.displayName}${real}${role}${cos}`;
+      const cf = Object.values(p.customFields ?? {})
+        .slice(0, 3)
+        .map((f) => `${f.label}: ${f.value}`)
+        .join(', ');
+      return `${p.displayName}${real}${roleStr}${cos}${cf ? ` {${cf}}` : ''}`;
     })
     .join('; ');
 
@@ -262,7 +269,7 @@ export async function draftTasksFromPrompt(input: {
     'Never invent an owner or due date that was not mentioned or implied.',
     '',
     'TASK ELABORATION RULE (CRITICAL):',
-    '- If the manager gives a brief, high-level one-liner (for example: "find out contacts for sponsorships for FCB Academy" or "prepare outreach for Esquire"), you MUST elaborate it into a concrete, thorough deliverable so the assignee knows exactly how much work is expected.',
+    '- If the manager gives a brief, high-level one-liner (for example: "find out contacts for sponsorships for FCB Academy" or "prepare outreach for Esqyre"), you MUST elaborate it into a concrete, thorough deliverable so the assignee knows exactly how much work is expected.',
     '- Example elaboration: "find out contacts for sponsorships for FCB Academy" -> title: "Research and compile 30 qualified sponsorship leads for FCB Academy UAE", company: "FCB Academy UAE", description: detailed brief covering target industries (UAE sports, F&B, automotive, retail), decision-maker roles (Marketing Director / Head of Partnerships), and contact details required; subtasks: 4 concrete steps; done_when: "Link to a shared spreadsheet with 30 verified sponsorship contacts including company, decision-maker name, role, email/LinkedIn, and recommended sponsorship tier."; was_elaborated: true.',
     '- However, if the request ITSELF is already detailed with explicit quantities, scope, and deliverables, keep the manager\'s exact scope and numbers without inflating or contradicting them (was_elaborated: false).',
     '',

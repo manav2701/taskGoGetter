@@ -66,7 +66,7 @@ export const PULSE_TOOLS: PulseToolDefinition[] = [
   {
     name: 'get_pulse_overview',
     description:
-      'Get high-level task counts (open, overdue, blocked, pending review), breakdown by company (FCB Academy UAE, Esquire, Fracture), and latest sweep status.',
+      'Get high-level task counts (open, overdue, blocked, pending review), breakdown by company (FCB Academy UAE, Esqyre, Fractur), and latest sweep status.',
     inputSchema: {
       type: 'object',
       properties: {},
@@ -75,7 +75,7 @@ export const PULSE_TOOLS: PulseToolDefinition[] = [
   {
     name: 'list_companies_and_contacts',
     description:
-      'List the three umbrella companies (FCB Academy UAE, Esquire, Fracture), active Slack team members with open workload and leave dates, and business contacts.',
+      'List the three umbrella companies (FCB Academy UAE, Esqyre, Fractur), full Slack profiles of active team members (title, department, phone, timezone, status, custom Slack fields, open workload, leave dates), and business contacts.',
     inputSchema: {
       type: 'object',
       properties: {
@@ -124,7 +124,7 @@ export const PULSE_TOOLS: PulseToolDefinition[] = [
   {
     name: 'assign_and_elaborate_tasks',
     description:
-      'Delegate one or more tasks from a natural-language prompt. Automatically elaborates brief one-liners into concrete deliverables with subtasks and measurable Done-when criteria, assigns to the matched owner and company (FCB Academy UAE, Esquire, Fracture), writes to the Slack List, and notifies the owner in Slack.',
+      'Delegate one or more tasks from a natural-language prompt. Automatically elaborates brief one-liners into concrete deliverables with subtasks and measurable Done-when criteria, assigns to the matched owner and company (FCB Academy UAE, Esqyre, Fractur), writes to the Slack List, and notifies the owner in Slack.',
     inputSchema: {
       type: 'object',
       properties: {
@@ -417,8 +417,20 @@ export async function executePulseTool(
             slackUserId: p.slackUserId,
             name: p.displayName,
             realName: p.realName,
+            handle: p.handle ?? null,
             email: p.email,
             roleTitle: p.roleTitle ?? null,
+            department: p.department ?? null,
+            phone: p.phone ?? null,
+            tz: p.tz,
+            tzLabel: p.tzLabel ?? null,
+            statusEmoji: p.statusEmoji ?? null,
+            statusText: p.statusText ?? null,
+            startDate: p.startDate ?? null,
+            pronouns: p.pronouns ?? null,
+            isAdmin: Boolean(p.isAdmin),
+            isOwner: Boolean(p.isOwner),
+            customFields: p.customFields ?? {},
             companies: p.companies ?? [],
             openTaskCount: p.openTaskCount,
             overdueTaskCount: p.overdueTaskCount,

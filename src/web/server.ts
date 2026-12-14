@@ -58,6 +58,7 @@ import { approveSubmittedProof, sendBackSubmittedProof } from '../proof/review-a
 import type { SocketHealthState } from '../slack/app.js';
 import { buildNudgeDmBlocks } from '../slack/blocks.js';
 import type { PulseSlackClient } from '../slack/client.js';
+import { syncWorkspaceRoster } from '../slack/roster.js';
 import type { SlackListRepo } from '../slack/list-repo.js';
 import {
   COMPANIES,
@@ -343,7 +344,7 @@ export function createHttpHandler(deps: HttpHandlerDeps) {
         }
         if (deps.allowPreviewAutoLogin) {
           const previewUser: SessionUser = {
-            email: 'manav@fracture.co',
+            email: 'manav@fractur.co',
             name: 'Preview Manager',
             slackUserId: config.PULSE_MANAGER_ID,
             companies: [...COMPANIES],
@@ -1182,6 +1183,21 @@ export function createHttpHandler(deps: HttpHandlerDeps) {
           return;
         }
 
+        if (method === 'POST' && subPath === '/people/sync') {
+          const syncRes = await syncWorkspaceRoster({
+            db,
+            slack: deps.slack,
+            defaultTz: config.TZ,
+            now: new Date(),
+          });
+          if (syncRes.error) {
+            redirect(res, `${basePath}?tab=people&notice=roster_sync_err`);
+          } else {
+            redirect(res, `${basePath}?tab=people&notice=roster_synced&n=${syncRes.syncedCount}`);
+          }
+          return;
+        }
+
         if (method === 'POST' && subPath === '/people/profile') {
           const form = await readFormBody(req);
           const userId = form.get('userId')?.trim() ?? '';
@@ -1191,11 +1207,12 @@ export function createHttpHandler(deps: HttpHandlerDeps) {
               .map((c) => normalizeCompanyName(c))
               .filter((c): c is string => Boolean(c));
             const roleTitle = form.get('roleTitle')?.trim() || null;
+            const phone = form.get('phone')?.trim() || null;
             const altEmails = (form.get('altEmails') ?? '')
               .split(',')
               .map((e) => e.trim().toLowerCase())
               .filter(Boolean);
-            await setPersonProfile(db, userId, { companies, roleTitle, altEmails });
+            await setPersonProfile(db, userId, { companies, roleTitle, phone, altEmails });
           }
           redirect(res, `${basePath}?tab=people&notice=contacts_saved&n=1`);
           return;

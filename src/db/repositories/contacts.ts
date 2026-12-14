@@ -53,8 +53,8 @@ export function normalizeCompanyName(raw: string | null | undefined): string | n
   if (s.includes('fcb') || s.includes('academy') || s.includes('fcpathway')) {
     return 'FCB Academy UAE';
   }
-  if (s.includes('esquire') || s.includes('esqyre')) return 'Esquire';
-  if (s.includes('fracture') || s.includes('fractur')) return 'Fracture';
+  if (s.includes('esqyre') || s.includes('esquire')) return 'Esqyre';
+  if (s.includes('fractur') || s.includes('fracture')) return 'Fractur';
   const exact = COMPANIES.find((c) => c.toLowerCase() === s);
   return exact ?? raw!.trim();
 }

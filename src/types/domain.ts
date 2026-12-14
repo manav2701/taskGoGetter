@@ -8,7 +8,7 @@ export const TASK_STATUSES = [
 
 export type TaskStatus = (typeof TASK_STATUSES)[number];
 
-export const COMPANIES = ['FCB Academy UAE', 'Esquire', 'Fracture'] as const;
+export const COMPANIES = ['FCB Academy UAE', 'Esqyre', 'Fractur'] as const;
 
 export type CompanyName = (typeof COMPANIES)[number];
 
@@ -118,6 +118,11 @@ export interface VerdictRecord {
   overriddenBy: string | null;
 }
 
+export interface SlackCustomFieldValue {
+  label: string;
+  value: string;
+}
+
 export interface PersonRecord {
   slackUserId: string;
   displayName: string;
@@ -130,6 +135,18 @@ export interface PersonRecord {
   roleTitle?: string | null;
   phone?: string | null;
   altEmails?: string[];
+  handle?: string | null;
+  tzLabel?: string | null;
+  avatarUrl?: string | null;
+  statusText?: string | null;
+  statusEmoji?: string | null;
+  department?: string | null;
+  startDate?: string | null;
+  pronouns?: string | null;
+  isAdmin?: boolean;
+  isOwner?: boolean;
+  customFields?: Record<string, SlackCustomFieldValue>;
+  profileSyncedAt?: Date | null;
   updatedAt: Date;
 }
 

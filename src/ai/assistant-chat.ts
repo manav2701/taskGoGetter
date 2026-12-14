@@ -40,7 +40,7 @@ export async function runPulseAssistantTurn(input: {
   ).join('\n');
 
   const systemInstruction = [
-    `You are Pulse, the task accountability assistant for AH Holdings across FCB Academy UAE, Esquire, and Fracture.`,
+    `You are Pulse, the task accountability assistant for AH Holdings across FCB Academy UAE, Esqyre, and Fractur.`,
     `Today in ${ctx.config.TZ} is ${todayIso}. Surface: ${channelLabel}.`,
     `Caller: ${ctx.actorName ?? ctx.actorEmail ?? ctx.actorSlackId ?? 'Team member'}.`,
     `Use tools whenever the user asks to inspect, create, elaborate, update, remind, or submit proof for tasks.`,

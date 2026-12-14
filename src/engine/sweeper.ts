@@ -12,7 +12,7 @@ import {
   recordNudgeDelivery,
   releaseNudgeClaim,
 } from '../db/repositories/nudges.js';
-import { getPeopleByIds, upsertPeople } from '../db/repositories/people.js';
+import { getPeopleByIds } from '../db/repositories/people.js';
 import {
   listActiveRecurringRules,
   markRecurringRuleGenerated,
@@ -36,6 +36,7 @@ import {
 } from '../slack/blocks.js';
 import type { OutboundMessageJob, PulseSlackClient } from '../slack/client.js';
 import type { SlackListRepo } from '../slack/list-repo.js';
+import { syncWorkspaceRoster, type SlackRosterSyncStatus } from '../slack/roster.js';
 import type { RecurringRule, TaskRecord } from '../types/domain.js';
 import {
   addCalendarDays,
@@ -113,50 +114,20 @@ export class TaskSweeper {
     },
   ) {}
 
-  async syncWorkspaceRosterIfStale(now: Date): Promise<void> {
+  async syncWorkspaceRosterIfStale(now: Date, force = false): Promise<SlackRosterSyncStatus | null> {
     const sixHoursMs = 6 * 60 * 60 * 1000;
-    if (now.getTime() - this.lastRosterSyncAt < sixHoursMs) return;
+    if (!force && now.getTime() - this.lastRosterSyncAt < sixHoursMs) return null;
 
-    try {
-      const members: Array<{
-        slackUserId: string;
-        displayName: string;
-        realName: string | null;
-        email: string | null;
-        tz: string;
-        active: boolean;
-      }> = [];
-
-      let cursor: string | undefined;
-      do {
-        const res = await this.deps.slack.withRateLimitRetry('users.list', () =>
-          this.deps.slack.web.users.list({ cursor, limit: 200 }),
-        );
-        for (const u of res.members ?? []) {
-          if (!u.id || u.is_bot || u.id === 'USLACKBOT') continue;
-          members.push({
-            slackUserId: u.id,
-            displayName: u.profile?.display_name || u.real_name || u.name || u.id,
-            realName: u.real_name ?? null,
-            email: u.profile?.email ?? null,
-            tz: u.tz ?? this.deps.config.TZ,
-            active: !u.deleted,
-          });
-        }
-        const next = res.response_metadata?.next_cursor?.trim();
-        cursor = next && next.length > 0 ? next : undefined;
-      } while (cursor);
-
-      await upsertPeople(this.deps.db, members);
+    const status = await syncWorkspaceRoster({
+      db: this.deps.db,
+      slack: this.deps.slack,
+      defaultTz: this.deps.config.TZ,
+      now,
+    });
+    if (!status.error) {
       this.lastRosterSyncAt = now.getTime();
-    } catch (error) {
-      await recordAppEvent(this.deps.db, {
-        level: 'warn',
-        category: 'roster_sync',
-        message: 'Failed to sync workspace roster from users.list',
-        meta: { error: error instanceof Error ? error.message : String(error) },
-      });
     }
+    return status;
   }
 
   private async processRecurringRules(now: Date): Promise<number> {

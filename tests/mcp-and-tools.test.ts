@@ -84,8 +84,8 @@ describe('Remote MCP Server (OAuth + Bearer), Multi-Company Contacts & Self-Test
       {
         slackUserId: 'U_MANAV',
         displayName: 'Manav Mehta',
-        email: 'manav@fracture.co',
-        companies: ['FCB Academy UAE', 'Esquire', 'Fracture'],
+        email: 'manav@fractur.co',
+        companies: ['FCB Academy UAE', 'Esqyre', 'Fractur'],
       },
       {
         slackUserId: 'U_SARAH',
@@ -98,12 +98,12 @@ describe('Remote MCP Server (OAuth + Bearer), Multi-Company Contacts & Self-Test
     const imported = await bulkImportContacts(
       db,
       `Name, Email, Role, Companies
-Ali Khan, ali@fcpathway.com, Partnerships, FCB Academy UAE; Fracture
-Maya Patel, maya@esquire.com, Producer, Esquire`,
+Ali Khan, ali@fcpathway.com, Partnerships, FCB Academy UAE; Fractur
+Maya Patel, maya@esqyre.com, Producer, Esqyre`,
     );
     expect(imported).toBe(2);
-    expect(await listContacts(db, 'Fracture')).toHaveLength(1);
-    expect(await listContacts(db, 'Esquire')).toHaveLength(1);
+    expect(await listContacts(db, 'Fractur')).toHaveLength(1);
+    expect(await listContacts(db, 'Esqyre')).toHaveLength(1);
 
     const postedDms: string[] = [];
     const mockWeb = {
@@ -209,10 +209,10 @@ Maya Patel, maya@esquire.com, Producer, Esquire`,
     const codeVerifier = crypto.randomBytes(32).toString('base64url');
     const codeChallenge = sha256Base64Url(codeVerifier);
     const sessionCookie = signSessionCookie(config.DASHBOARD_SECRET, {
-      email: 'manav@fracture.co',
+      email: 'manav@fractur.co',
       name: 'Manav Mehta',
       slackUserId: 'U_MANAV',
-      companies: ['FCB Academy UAE', 'Esquire', 'Fracture'],
+      companies: ['FCB Academy UAE', 'Esqyre', 'Fractur'],
       isManager: true,
     });
 
@@ -281,7 +281,7 @@ Maya Patel, maya@esquire.com, Producer, Esquire`,
     // 4. Personal Bearer token also authenticates /mcp until revoked
     const personal = await createMcpToken(db, {
       label: 'Test CLI',
-      userEmail: 'manav@fracture.co',
+      userEmail: 'manav@fractur.co',
       slackUserId: 'U_MANAV',
     });
     const listRes = await invokeHttp(handler, {

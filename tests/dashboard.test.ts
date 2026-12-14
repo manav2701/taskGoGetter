@@ -99,12 +99,12 @@ describe('Google OAuth, Persistent Sessions, Dashboard Views & Web Proof Upload'
 
   it('enforces allowed Google domains strictly', () => {
     const cfg = createTestConfig();
-    expect(isEmailAllowed('manav@fracture.co', true, cfg)).toBe(true);
+    expect(isEmailAllowed('manav@fractur.co', true, cfg)).toBe(true);
     expect(isEmailAllowed('sarah@fcpathway.com', true, cfg)).toBe(true);
-    expect(isEmailAllowed('omar@esquire.com', true, cfg)).toBe(true);
-    expect(isEmailAllowed('manav@fracture.co', false, cfg)).toBe(false);
+    expect(isEmailAllowed('omar@esqyre.com', true, cfg)).toBe(true);
+    expect(isEmailAllowed('manav@fractur.co', false, cfg)).toBe(false);
     expect(isEmailAllowed('outsider@gmail.com', true, cfg)).toBe(false);
-    expect(isEmailAllowed('evil@fracture.co.attacker.com', true, cfg)).toBe(false);
+    expect(isEmailAllowed('evil@fractur.co.attacker.com', true, cfg)).toBe(false);
   });
 
   it('verifies HMAC dashboard tokens and rejects expired or tampered tokens', () => {
@@ -128,7 +128,7 @@ describe('Google OAuth, Persistent Sessions, Dashboard Views & Web Proof Upload'
         slackUserId: 'U_SARAH',
         displayName: 'Sarah <script>alert(1)</script>',
         email: 'sarah@fcpathway.com',
-        companies: ['FCB Academy UAE', 'Fracture'],
+        companies: ['FCB Academy UAE', 'Fractur'],
       },
     ]);
     await upsertTasks(db, [
@@ -343,11 +343,11 @@ describe('Google OAuth, Persistent Sessions, Dashboard Views & Web Proof Upload'
       method: 'POST',
       url: '/app/tasks/quick-create',
       headers: cookieHeader,
-      body: 'title=Audit+Esquire+contracts&company=Esquire&ownerSlackId=U_SARAH&dueDate=2026-12-20&priority=high&doneWhen=Signed+PDF',
+      body: 'title=Audit+Esqyre+contracts&company=Esqyre&ownerSlackId=U_SARAH&dueDate=2026-12-20&priority=high&doneWhen=Signed+PDF',
     });
     expect(quickRes.status).toBe(303);
     const createdTask = await getTaskById(db, 'Rec_CREATED_1');
-    expect(createdTask?.company).toBe('Esquire');
+    expect(createdTask?.company).toBe('Esqyre');
     expect(createdTask?.priority).toBe('high');
 
     await invokeHttp(handler, {

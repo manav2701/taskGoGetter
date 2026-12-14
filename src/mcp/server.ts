@@ -116,7 +116,7 @@ export async function handleMcpHttp(input: {
           capabilities: { tools: { listChanged: false } },
           serverInfo: { name: 'project-pulse', version: '2.0.0' },
           instructions:
-            'Project Pulse task command center for FCB Academy UAE, Esquire, and Fracture. ' +
+            'Project Pulse task command center for FCB Academy UAE, Esqyre, and Fractur. ' +
             'Use assign_and_elaborate_tasks to delegate and expand brief requests into concrete deliverables, ' +
             'get_calendar_schedule or list_tasks to inspect delegated work, send_task_reminder to nudge owners in Slack, ' +
             'and submit_task_proof or review_proof to verify completion.',

@@ -18,7 +18,7 @@ const GEMINI_LIVE_WS_HOST =
 
 function buildVoiceSystemInstruction(user: SessionUser, todayIso: string, tz: string): string {
   return [
-    `You are Pulse, the spoken executive operations voice assistant for AH Holdings across three companies: FCB Academy UAE, Esquire, and Fracture.`,
+    `You are Pulse, the spoken executive operations voice assistant for AH Holdings across three companies: FCB Academy UAE, Esqyre, and Fractur.`,
     `You are speaking out loud with ${user.name} (${user.email}). Today in ${tz} is ${todayIso}.`,
     `CAPABILITIES (call your tools immediately instead of guessing):`,
     `- Assign & elaborate tasks: call assign_and_elaborate_tasks. When the user gives a short one-liner (like "find sponsorship contacts for FCB Academy"), the tool automatically elaborates it into concrete deliverables, subtasks, and verifiable Done-when criteria, creates it in the Slack List, and notifies the owner.`,
@@ -56,10 +56,10 @@ export function attachVoiceWebSocketServer(server: HttpServer, deps: VoiceProxyD
     let user = verifySessionCookie(cookies[SESSION_COOKIE_NAME], deps.config.DASHBOARD_SECRET);
     if (!user && deps.allowUnauthenticatedPreview) {
       user = {
-        email: 'preview@fracture.co',
+        email: 'preview@fractur.co',
         name: 'Preview Manager',
         slackUserId: deps.config.PULSE_MANAGER_ID,
-        companies: ['FCB Academy UAE', 'Esquire', 'Fracture'],
+        companies: ['FCB Academy UAE', 'Esqyre', 'Fractur'],
         isManager: true,
       };
     }

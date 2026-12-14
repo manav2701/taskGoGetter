@@ -76,8 +76,8 @@ export const CANONICAL_PULSE_LIST_SCHEMA: SlackListsSchemaColumn[] = [
     options: {
       choices: [
         { value: 'fcb_academy_uae', label: 'FCB Academy UAE', color: 'red' },
-        { value: 'esquire', label: 'Esquire', color: 'blue' },
-        { value: 'fracture', label: 'Fracture', color: 'green' },
+        { value: 'esqyre', label: 'Esqyre', color: 'blue' },
+        { value: 'fractur', label: 'Fractur', color: 'green' },
       ],
     },
   },
@@ -145,8 +145,8 @@ const STATUS_ALIASES: Record<TaskStatus, string[]> = {
 
 const COMPANY_ALIASES: Record<string, string[]> = {
   'FCB Academy UAE': ['fcb academy uae', 'fcb academy', 'fcb', 'fcpathway'],
-  Esquire: ['esquire'],
-  Fracture: ['fracture'],
+  Esqyre: ['esqyre', 'esquire'],
+  Fractur: ['fractur', 'fracture'],
 };
 
 const PRIORITY_ALIASES: Record<TaskPriority, string[]> = {

@@ -58,7 +58,7 @@ ${FONTS_HEAD}
       <div class="brand">${BRAND_MARK}<span>Project Pulse</span></div>
       <div>
         <h1 style="font-size:34px">Command <span class="stroke-word">Center</span></h1>
-        <p class="muted small" style="margin:8px 0 0">FCB Academy UAE &middot; Esquire &middot; Fracture</p>
+        <p class="muted small" style="margin:8px 0 0">FCB Academy UAE &middot; Esqyre &middot; Fractur</p>
       </div>
       ${alertHtml}
       ${

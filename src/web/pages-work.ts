@@ -236,7 +236,7 @@ function renderTaskRow(
       }</div>
       ${t.doneWhen ? `<div class="sub">Done when: ${escapeHtml(t.doneWhen)}</div>` : ''}
     </td>
-    <td data-label="Owner"><span class="who">${avatar(owner?.displayName ?? '?', t.ownerSlackId ?? '')}${escapeHtml(owner?.displayName ?? 'Unassigned')}</span></td>
+    <td data-label="Owner"><span class="who">${avatar(owner?.displayName ?? '?', t.ownerSlackId ?? '', owner?.avatarUrl)}${escapeHtml(owner?.displayName ?? 'Unassigned')}</span></td>
     <td data-label="Due"><span class="tone-${due.tone}">${escapeHtml(due.text)}</span>${
       t.dueDate ? `<div class="sub">${escapeHtml(longDate(t.dueDate))}</div>` : ''
     }</td>
@@ -308,7 +308,7 @@ export async function renderBoard(ctx: PageCtx): Promise<PageResult> {
         const owner = task.ownerSlackId ? peopleById.get(task.ownerSlackId) : null;
         return `<tr class="${days >= 10 ? 'row-overdue' : ''}">
           <td data-label="Task"><div class="title">${escapeHtml(task.title)}</div><div class="sub">${companyBadge(task.company)}</div></td>
-          <td data-label="Owner"><span class="who">${avatar(owner?.displayName ?? '?', task.ownerSlackId ?? '')}${escapeHtml(owner?.displayName ?? 'Unassigned')}</span></td>
+          <td data-label="Owner"><span class="who">${avatar(owner?.displayName ?? '?', task.ownerSlackId ?? '', owner?.avatarUrl)}${escapeHtml(owner?.displayName ?? 'Unassigned')}</span></td>
           <td data-label="Blocked">${days} working day${days === 1 ? '' : 's'}<div class="sub">since ${escapeHtml(shortDate(since))}</div></td>
           <td data-label="Reason">${escapeHtml(ep.reason ?? '')}</td>
           <td data-label="Check-ins">${ep.checkinCount}<div class="sub">next ${escapeHtml(shortDate(ep.nextCheckinDate))}</div></td>
