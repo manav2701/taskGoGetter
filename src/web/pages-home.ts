@@ -194,7 +194,6 @@ function renderMainVoiceAgent(): string {
   return `
   <section class="browser-box" id="voice-agent" aria-label="Pulse Voice Agent">
     <div class="browser-bar">
-      <div class="browser-dots"><span class="b-dot b-red"></span><span class="b-dot b-yel"></span><span class="b-dot b-grn"></span></div>
       <span class="browser-title">MAIN VOICE AGENT // LIVE GEMINI AUDIO</span>
       <span class="pill" id="va-mood-pill" style="font-size:11px;padding:2px 8px">IDLE</span>
     </div>
@@ -231,14 +230,13 @@ function renderComposer(ctx: PageCtx, people: PersonWithLoad[]): string {
   return `
   <section class="browser-box composer" id="compose">
     <div class="browser-bar">
-      <div class="browser-dots"><span class="b-dot b-red"></span><span class="b-dot b-yel"></span><span class="b-dot b-grn"></span></div>
       <span class="browser-title">DELEGATE &amp; ELABORATE // SLACK LIST</span>
     </div>
     <form method="post" action="${basePath}/plan/draft" data-busy>
       <div class="composer-top">
         <div>
           <span class="pill" style="margin-bottom:10px">AI TASK ELABORATOR</span>
-          <h2>Delegate <span class="stroke-word">Work</span></h2>
+          <h2>Delegate <span style="color:var(--red)">Work</span></h2>
           <p>Give a one-liner or full brief. Pulse automatically elaborates short requests into concrete deliverables, matches owners &amp; companies, and waits for your approval.</p>
         </div>
       </div>
@@ -336,13 +334,13 @@ export async function renderHome(ctx: PageCtx): Promise<PageResult> {
     const coOverdue = coTasks.filter((t) => t.dueDate && t.dueDate < todayIso).length;
     const tone = bentoTone(co);
     return `<a class="bento-card ${tone}" href="${basePath}?tab=calendar&company=${encodeURIComponent(co)}">
-      <div><span class="pill">${escapeHtml(co.toUpperCase())}</span></div>
+      <div class="bento-title">${escapeHtml(co.toUpperCase())}</div>
       <div class="bento-val num">${coTasks.length}</div>
-      <div style="font-size:13.5px;font-weight:700">${
+      <div style="font-size:13.5px;font-weight:700;display:flex;align-items:center;justify-content:space-between;gap:8px">${
         coOverdue > 0
-          ? `<span class="tone-overdue">${coOverdue} overdue</span> · View calendar &rarr;`
-          : 'On schedule · View calendar &rarr;'
-      }</div>
+          ? `<span class="tone-overdue">${coOverdue} overdue</span>`
+          : '<span>On schedule</span>'
+      }<span class="arrow-circle" aria-hidden="true">&nearr;</span></div>
     </a>`;
   }).join('');
 
@@ -350,8 +348,8 @@ export async function renderHome(ctx: PageCtx): Promise<PageResult> {
   for (const item of reviewQueue.slice(0, 3)) {
     attention.push(`<li>
       <div class="main"><span class="title">${escapeHtml(item.taskTitle)}</span>
-        <span class="muted small">Proof to review${item.ownerName ? ` · ${escapeHtml(item.ownerName)}` : ''}</span></div>
-      <div class="meta"><a class="pill pill-amber" href="${basePath}?tab=review">Review</a></div>
+        <span class="muted small">Proof to review${item.ownerName ? ` &middot; ${escapeHtml(item.ownerName)}` : ''}</span></div>
+      <div class="meta" style="display:flex;align-items:center;gap:8px"><a class="pill pill-amber" href="${basePath}?tab=review">Review</a><a class="arrow-circle" href="${basePath}?tab=review" aria-label="Review proof">&nearr;</a></div>
     </li>`);
   }
   for (const t of overdue.slice(0, 5)) {
@@ -376,7 +374,7 @@ export async function renderHome(ctx: PageCtx): Promise<PageResult> {
             : `<a class="pill pill-amber" href="${basePath}?tab=home&draft=${encodeURIComponent(d.id)}#compose">Review draft</a>`;
           return `<li>
             <div class="main"><span class="title">${escapeHtml(snippet)}</span>
-              <span class="muted small">${d.taskCount} ${d.taskCount === 1 ? 'task' : 'tasks'} · ${escapeHtml(timeAgo(d.consumedAt ?? d.createdAt, now))}</span></div>
+              <span class="muted small">${d.taskCount} ${d.taskCount === 1 ? 'task' : 'tasks'} &middot; ${escapeHtml(timeAgo(d.consumedAt ?? d.createdAt, now))}</span></div>
             <div class="meta">${status}</div>
           </li>`;
         })
@@ -389,15 +387,33 @@ export async function renderHome(ctx: PageCtx): Promise<PageResult> {
     : `<div class="cols">${mainVoiceAgent}${compose}</div>`;
 
   const body = `
+  <section class="rf-poster" aria-label="Workspace masthead">
+    <span class="pill" style="border-color:var(--red);color:var(--red)">AH HOLDINGS // DAILY ACCOUNTABILITY</span>
+    <h1 class="rf-hero-h1">COMMAND<span class="rf-indent">CENTER</span></h1>
+    <p class="muted" style="margin:16px 0 0;max-width:460px;font-size:15px">
+      ${escapeHtml(longDate(todayIso))} &middot; <strong>${openTasks.length}</strong> open tasks &middot; <strong class="tone-overdue">${overdue.length} overdue</strong> across FCB Academy UAE, Esqyre &amp; Fractur.
+    </p>
+  </section>
   ${notice}
   ${topWorkspace}
   ${flowBar}
+  <section class="rf-divider" aria-label="Portfolio brands">
+    <div class="rf-cat-head">UMBRELLA // BRANDS</div>
+  </section>
   ${marquee}
   <section class="bento-3" aria-label="Companies umbrella">${companyCards}</section>
-  <div class="cols">
-    <section class="card card-asym"><div class="card-head"><h2>Needs your attention</h2></div>${attentionHtml}</section>
-    <section class="card card-sage card-asym"><div class="card-head"><h2>Recent delegations</h2></div>${recentHtml}</section>
-  </div>`;
+  <section class="rf-campaign" aria-label="Attention and recent delegations">
+    <div class="rf-12col">
+      <div>
+        <div class="card-head"><h2>Needs your attention</h2><a class="arrow-circle" href="${basePath}?tab=board&amp;filter=overdue" aria-label="Open overdue tasks">&nearr;</a></div>
+        ${attentionHtml}
+      </div>
+      <div>
+        <div class="card-head"><h2>Recent delegations</h2><a class="arrow-circle" href="${basePath}?tab=history" aria-label="View delegation history">&nearr;</a></div>
+        ${recentHtml}
+      </div>
+    </div>
+  </section>`;
 
   return {
     title: 'Overview',

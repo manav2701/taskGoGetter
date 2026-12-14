@@ -251,6 +251,16 @@ describe('Slack List PDF verification, 0-100 AI score, manager alerts & single V
     expect(homeRes.body).not.toContain('id="va-dock"');
     expect(homeRes.body).not.toContain('id="va-proof-form"');
 
+    // Raw Form Brutalist Poster design + custom #DB4A2B scrollbar + minimalist topbar (no aside sidebar)
+    expect(homeRes.body).toContain('Clash Display');
+    expect(homeRes.body).toContain('#DB4A2B');
+    expect(homeRes.body).toContain('#E4E2DD');
+    expect(homeRes.body).toContain('::-webkit-scrollbar-thumb');
+    expect(homeRes.body).toContain('rf-poster');
+    expect(homeRes.body).toContain('rf-campaign');
+    expect(homeRes.body).toContain('rf-foot');
+    expect(homeRes.body).not.toContain('<aside class="side">');
+
     // Review, Tasks, Audit, and Task Details show Score /100 cleanly without manual web file picker
     const boardRes = await invokeHttp(handler, { method: 'GET', url: '/app?tab=board', headers });
     expect(boardRes.body).toContain('Score 76/100');

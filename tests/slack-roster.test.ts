@@ -2,6 +2,7 @@ import { PassThrough } from 'node:stream';
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import type { PGlite } from '@electric-sql/pglite';
 import { afterEach, describe, expect, it } from 'vitest';
+import { buildWorkspaceKnowledgePrompt } from '../src/ai/workspace-context.js';
 import { normalizeCompanyName } from '../src/db/repositories/contacts.js';
 import { getActiveRoster, setPersonProfile } from '../src/db/repositories/people.js';
 import { PulseSlackClient } from '../src/slack/client.js';
@@ -302,5 +303,16 @@ describe('Slack Full Profile Sync & Esqyre / Fractur Normalization', () => {
     expect(peoplePage.body).toContain('users.profile:read');
     expect(peoplePage.body).toContain('Esqyre');
     expect(peoplePage.body).toContain('Fractur');
+    expect(peoplePage.body).toContain('rf-card-grid');
+    expect(peoplePage.body).toContain('profile-card');
+    expect(peoplePage.body).toContain('Full Slack Profile &amp; Edit');
+
+    const aiKnowledge = await buildWorkspaceKnowledgePrompt({
+      db,
+      timeZone: 'Asia/Dubai',
+      todayIso: '2026-12-14',
+    });
+    expect(aiKnowledge).toContain('FCB Academy UAE Partnerships Lead');
+    expect(aiKnowledge).toContain('+971509998888');
   });
 });

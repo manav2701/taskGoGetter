@@ -12,7 +12,7 @@ export const AiSettingsSchema = z.object({
   visionModel: z.string(),
   /** Model that transcribes a recorded request; must accept audio. '' = auto-pick. */
   audioModel: z.string().default(''),
-  maxOutputTokens: z.number().int().positive().max(4000),
+  maxOutputTokens: z.number().int().positive().max(8192),
   pdfEngine: z.enum(['auto', 'native', 'mistral-ocr']),
 });
 

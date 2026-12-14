@@ -74,7 +74,7 @@ function previewConfig(): AppConfig {
     GEMINI_MODEL_CAPABLE: 'gemini-3.8-flash',
     GEMINI_LIVE_MODEL: 'gemini-3.8-live',
     GEMINI_VOICE: 'Puck',
-    GEMINI_MAX_OUTPUT_TOKENS: 350,
+    GEMINI_MAX_OUTPUT_TOKENS: 2048,
     OPENROUTER_API_KEY: undefined,
     OPENROUTER_MODEL_CHEAP: '',
     OPENROUTER_MODEL_VISION: '',

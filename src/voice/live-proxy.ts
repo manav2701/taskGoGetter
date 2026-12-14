@@ -2,6 +2,7 @@ import type { Server as HttpServer, IncomingMessage } from 'node:http';
 import type { Duplex } from 'node:stream';
 import WebSocket, { WebSocketServer } from 'ws';
 import type { AiRouter } from '../ai/router.js';
+import { buildWorkspaceKnowledgePrompt } from '../ai/workspace-context.js';
 import type { AppConfig } from '../config/env.js';
 import type { SqlExecutor } from '../db/pool.js';
 import { recordAppEvent } from '../db/repositories/telemetry.js';
@@ -16,7 +17,12 @@ import { parseCookies, SESSION_COOKIE_NAME, verifySessionCookie } from '../web/a
 const GEMINI_LIVE_WS_HOST =
   'wss://generativelanguage.googleapis.com/ws/google.ai.generativelanguage.v1beta.GenerativeService.BidiGenerateContent';
 
-function buildVoiceSystemInstruction(user: SessionUser, todayIso: string, tz: string): string {
+function buildVoiceSystemInstruction(
+  user: SessionUser,
+  todayIso: string,
+  tz: string,
+  workspaceContext: string,
+): string {
   return [
     `You are Pulse, the spoken executive operations voice assistant for AH Holdings across three companies: FCB Academy UAE, Esqyre, and Fractur.`,
     `You are speaking out loud with ${user.name} (${user.email}). Today in ${tz} is ${todayIso}.`,
@@ -32,7 +38,10 @@ function buildVoiceSystemInstruction(user: SessionUser, todayIso: string, tz: st
     `- Act first using tools, then confirm briefly what you did.`,
     `- Never read long tables or raw IDs aloud; summarize the key names, dates, and companies clearly.`,
     `- Understand accented or rapid speech charitably; only ask a clarifying question when the owner or company genuinely cannot be resolved.`,
-  ].join('\n');
+    workspaceContext ? `\n${workspaceContext}` : '',
+  ]
+    .filter(Boolean)
+    .join('\n');
 }
 
 export interface VoiceProxyDeps {
@@ -119,27 +128,41 @@ function handleVoiceSession(browserWs: WebSocket, user: SessionUser, deps: Voice
   };
 
   geminiWs.on('open', () => {
-    const todayIso = getLocalParts(new Date(), deps.config.TZ).dateIso;
-    const setupPayload = {
-      setup: {
-        model: `models/${deps.config.GEMINI_LIVE_MODEL}`,
-        generationConfig: {
-          responseModalities: ['AUDIO'],
-          speechConfig: {
-            voiceConfig: {
-              prebuiltVoiceConfig: { voiceName: deps.config.GEMINI_VOICE },
+    void (async () => {
+      const todayIso = getLocalParts(new Date(), deps.config.TZ).dateIso;
+      const workspaceContext = await buildWorkspaceKnowledgePrompt({
+        db: deps.db,
+        timeZone: deps.config.TZ,
+        todayIso,
+      }).catch(() => '');
+
+      if (geminiWs.readyState !== WebSocket.OPEN) return;
+      const setupPayload = {
+        setup: {
+          model: `models/${deps.config.GEMINI_LIVE_MODEL}`,
+          generationConfig: {
+            responseModalities: ['AUDIO'],
+            speechConfig: {
+              voiceConfig: {
+                prebuiltVoiceConfig: { voiceName: deps.config.GEMINI_VOICE },
+              },
             },
           },
+          contextWindowCompression: { slidingWindow: {} },
+          systemInstruction: {
+            parts: [
+              {
+                text: buildVoiceSystemInstruction(user, todayIso, deps.config.TZ, workspaceContext),
+              },
+            ],
+          },
+          tools: [{ functionDeclarations: getGeminiFunctionDeclarations() }],
+          inputAudioTranscription: {},
+          outputAudioTranscription: {},
         },
-        systemInstruction: {
-          parts: [{ text: buildVoiceSystemInstruction(user, todayIso, deps.config.TZ) }],
-        },
-        tools: [{ functionDeclarations: getGeminiFunctionDeclarations() }],
-        inputAudioTranscription: {},
-        outputAudioTranscription: {},
-      },
-    };
-    geminiWs.send(JSON.stringify(setupPayload));
+      };
+      geminiWs.send(JSON.stringify(setupPayload));
+    })();
   });
 
   geminiWs.on('error', (err) => {

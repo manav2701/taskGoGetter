@@ -36,36 +36,55 @@ export function renderLoginPage(input: {
 <title>Sign in · Project Pulse</title>
 ${FONTS_HEAD}
 <style>${CSS}
-.google-btn{
-  display:flex;align-items:center;justify-content:center;gap:12px;width:100%;
-  padding:14px 20px;border:2px solid #000;border-radius:var(--r-btn);
-  background:#000;color:#fff;font:700 15px/1.2 var(--font);
-  box-shadow:var(--shadow-8);cursor:pointer;text-decoration:none;
-  transition:all .2s var(--ease);
+.login-rf{min-height:100vh;display:flex;align-items:center;justify-content:center;padding:32px 20px;position:relative;z-index:1}
+.login-card{
+  width:100%;max-width:620px;background:rgba(228,226,221,.88);backdrop-filter:blur(8px);
+  border:1px solid rgba(30,30,30,.2);padding:40px 36px;display:flex;flex-direction:column;gap:24px;
 }
-.google-btn:hover{transform:translate(4px,4px);box-shadow:var(--shadow-4);color:var(--yellow);opacity:1}
-.google-btn[disabled]{opacity:.55;cursor:not-allowed;transform:none;box-shadow:var(--shadow-4)}
+.login-kicker{font-size:12px;font-weight:700;letter-spacing:.16em;text-transform:uppercase;color:var(--red)}
+.login-h1{
+  font-family:var(--font-head);font-weight:700;font-size:clamp(48px,10vw,86px);
+  line-height:.82;letter-spacing:-.05em;text-transform:uppercase;margin:6px 0 0;color:var(--ink);
+}
+.login-h1 .rf-indent{display:block;padding-left:clamp(28px,8vw,90px)}
+.google-btn{
+  position:relative;isolation:isolate;overflow:hidden;
+  display:flex;align-items:center;justify-content:center;gap:12px;width:100%;
+  padding:16px 22px;border:1px solid var(--ink);border-radius:0;
+  background:var(--ink);color:var(--base);font:700 14px/1.2 var(--font);
+  letter-spacing:.1em;text-transform:uppercase;cursor:pointer;text-decoration:none;
+  transition:color .3s ease-out;
+}
+.google-btn::before{
+  content:'';position:absolute;inset:0;background:#fff;
+  transform:translateX(-100%);transition:transform .3s ease-out;z-index:-1;
+}
+.google-btn:hover{color:var(--red);opacity:1}
+.google-btn:hover::before{transform:translateX(0)}
+.google-btn[disabled]{opacity:.55;cursor:not-allowed}
+.google-btn[disabled]::before{display:none}
+.google-btn svg{position:relative;z-index:1;flex-shrink:0}
 </style>
 </head>
 <body>
-<main class="login" id="main">
-  <div class="browser-box">
-    <div class="browser-bar">
-      <div class="browser-dots"><span class="b-dot b-red"></span><span class="b-dot b-yel"></span><span class="b-dot b-grn"></span></div>
-      <span class="browser-title">PULSE // WORKSPACE SSO</span>
+<div class="rf-blobs" aria-hidden="true"><div class="rf-blob rf-blob-1"></div><div class="rf-blob rf-blob-2"></div></div>
+<main class="login-rf" id="main">
+  <div class="login-card rf-rise">
+    <div style="display:flex;align-items:center;justify-content:space-between;gap:12px;border-bottom:1px solid rgba(30,30,30,.18);padding-bottom:14px">
+      <div class="brand">${BRAND_MARK}<span>PROJECT PULSE</span></div>
+      <span class="login-kicker">WORKSPACE SSO</span>
     </div>
-    <div class="login-inner">
-      <div class="brand">${BRAND_MARK}<span>Project Pulse</span></div>
-      <div>
-        <h1 style="font-size:34px">Command <span class="stroke-word">Center</span></h1>
-        <p class="muted small" style="margin:8px 0 0">FCB Academy UAE &middot; Esqyre &middot; Fractur</p>
-      </div>
-      ${alertHtml}
-      ${
-        input.googleConfigured
-          ? `<a class="google-btn" href="/auth/google">${GOOGLE_MARK}<span>Continue with Google</span></a>`
-          : `<button class="google-btn" type="button" disabled>${GOOGLE_MARK}<span>Google Sign-In not configured</span></button>`
-      }
+    <div>
+      <h1 class="login-h1">COMMAND<span class="rf-indent">CENTER</span></h1>
+      <p class="muted small" style="margin:14px 0 0;letter-spacing:.08em;text-transform:uppercase">FCB Academy UAE &middot; Esqyre &middot; Fractur</p>
+    </div>
+    ${alertHtml}
+    ${
+      input.googleConfigured
+        ? `<a class="google-btn" href="/auth/google">${GOOGLE_MARK}<span>Continue with Google</span></a>`
+        : `<button class="google-btn" type="button" disabled>${GOOGLE_MARK}<span>Google Sign-In not configured</span></button>`
+    }
+    <div style="border-top:1px solid rgba(30,30,30,.16);padding-top:14px">
       <div class="chips">${domainBadges || '<span class="muted small">No domains set</span>'}</div>
     </div>
   </div>
@@ -86,18 +105,16 @@ ${FONTS_HEAD}
 <style>${CSS}</style>
 </head>
 <body>
-<main class="login" id="main">
-  <div class="browser-box">
-    <div class="browser-bar">
-      <div class="browser-dots"><span class="b-dot b-red"></span><span class="b-dot b-yel"></span><span class="b-dot b-grn"></span></div>
-      <span class="browser-title">PULSE // SESSION</span>
+<div class="rf-blobs" aria-hidden="true"><div class="rf-blob rf-blob-1"></div><div class="rf-blob rf-blob-2"></div></div>
+<main class="login-rf" id="main">
+  <div class="login-card rf-rise" style="max-width:520px">
+    <div style="display:flex;align-items:center;justify-content:space-between;gap:12px;border-bottom:1px solid rgba(30,30,30,.18);padding-bottom:14px">
+      <div class="brand">${BRAND_MARK}<span>PROJECT PULSE</span></div>
+      <span class="login-kicker">SESSION REQUIRED</span>
     </div>
-    <div class="login-inner">
-      <div class="brand">${BRAND_MARK}<span>Project Pulse</span></div>
-      <h1 style="font-size:28px">Sign in to continue</h1>
-      <p style="margin:0">${escapeHtml(reason)}. Sign in once with your Google workspace account for a 30-day session.</p>
-      <p style="margin:0"><a class="btn big" href="/">Go to Sign in with Google</a></p>
-    </div>
+    <h1 class="login-h1" style="font-size:clamp(36px,7vw,56px)">SIGN IN<span class="rf-indent">TO CONTINUE</span></h1>
+    <p style="margin:0;color:var(--muted)">${escapeHtml(reason)}. Sign in once with your Google workspace account for a 30-day session.</p>
+    <p style="margin:0"><a class="btn big" href="/">Go to Sign in with Google</a></p>
   </div>
 </main>
 </body>

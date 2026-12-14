@@ -187,7 +187,7 @@ export async function renderCalendar(ctx: PageCtx): Promise<PageResult> {
 
   const quickAssignModal = `
   <dialog class="task-dialog" id="quick-assign-dialog">
-    <div class="dlg-head"><div style="display:flex;align-items:center;gap:12px"><div class="browser-dots"><span class="b-dot b-red"></span><span class="b-dot b-yel"></span><span class="b-dot b-grn"></span></div><strong>DELEGATE TASK // CALENDAR</strong></div><button type="button" class="btn yellow small" data-quick-close>&times; Close</button></div>
+    <div class="dlg-head"><strong>DELEGATE TASK // CALENDAR</strong><button type="button" class="btn secondary small" data-quick-close>&times; Close</button></div>
     <form method="post" action="${basePath}/tasks/quick-create" class="dlg-body" data-busy>
       <label class="f">What needs to get done? (short requests are elaborated by AI if you check below, or type exact title)
         <input type="text" name="title" required maxlength="200" placeholder="e.g. Find sponsorship leads for FCB Academy UAE">
@@ -225,7 +225,6 @@ export async function renderCalendar(ctx: PageCtx): Promise<PageResult> {
   </div>
   <section class="browser-box">
     <div class="browser-bar">
-      <div class="browser-dots"><span class="b-dot b-red"></span><span class="b-dot b-yel"></span><span class="b-dot b-grn"></span></div>
       <span class="browser-title">DELEGATION CALENDAR // ${escapeHtml(view.toUpperCase())} VIEW</span>
     </div>
     <div style="padding:18px">

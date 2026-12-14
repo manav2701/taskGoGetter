@@ -48,7 +48,7 @@ const envSchema = z.object({
   GEMINI_MODEL_CAPABLE: z.string().default('gemini-3.8-flash'),
   GEMINI_LIVE_MODEL: z.string().default('gemini-3.8-live'),
   GEMINI_VOICE: z.string().default('Puck'),
-  GEMINI_MAX_OUTPUT_TOKENS: z.coerce.number().int().positive().default(350),
+  GEMINI_MAX_OUTPUT_TOKENS: z.coerce.number().int().positive().default(2048),
 
   OPENROUTER_API_KEY: z.string().optional(),
   OPENROUTER_MODEL_CHEAP: z.string().default(''),

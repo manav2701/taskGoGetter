@@ -555,7 +555,6 @@ export async function renderRecurring(ctx: PageCtx): Promise<PageResult> {
     ${renderNotice(query, ctx.config)}
     <section class="browser-box">
       <div class="browser-bar">
-        <div class="browser-dots"><span class="b-dot b-red"></span><span class="b-dot b-yel"></span><span class="b-dot b-grn"></span></div>
         <span class="browser-title">RECURRING ENGINE // SLACK LIST SCHEDULES</span>
       </div>
       <div style="padding:20px">

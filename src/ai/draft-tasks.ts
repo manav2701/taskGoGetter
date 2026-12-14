@@ -236,23 +236,24 @@ export async function draftTasksFromPrompt(input: {
 
   const rosterHints = input.roster
     .filter((p) => p.active)
-    .slice(0, 80)
+    .slice(0, 120)
     .map((p) => {
       const cos = p.companies?.length ? ` [${p.companies.join(', ')}]` : '';
       const role = [p.roleTitle, p.department].filter(Boolean).join(' / ');
       const roleStr = role ? ` - ${role}` : '';
+      const contactInfo = [p.email, p.phone].filter(Boolean).join(', ');
       const real = p.realName && p.realName !== p.displayName ? ` (${p.realName})` : '';
       const cf = Object.values(p.customFields ?? {})
-        .slice(0, 3)
+        .slice(0, 5)
         .map((f) => `${f.label}: ${f.value}`)
         .join(', ');
-      return `${p.displayName}${real}${roleStr}${cos}${cf ? ` {${cf}}` : ''}`;
+      return `${p.displayName}${real}${roleStr}${cos}${contactInfo ? ` <${contactInfo}>` : ''}${cf ? ` {${cf}}` : ''}`;
     })
     .join('; ');
 
   const contactHints = (input.contacts ?? [])
     .filter((c) => c.active)
-    .slice(0, 60)
+    .slice(0, 100)
     .map((c) => {
       const cos = c.companies.length ? ` [${c.companies.join(', ')}]` : '';
       const role = c.roleTitle ? ` - ${c.roleTitle}` : '';
@@ -291,7 +292,7 @@ export async function draftTasksFromPrompt(input: {
     schema: DraftTasksSchema,
     systemInstruction,
     prompt: `Draft tasks from this request:\n\n${input.promptText}`,
-    maxOutputTokens: 2000,
+    maxOutputTokens: 4000,
     temperature: 0.2,
   });
 

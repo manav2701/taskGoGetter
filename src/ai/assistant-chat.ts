@@ -1,6 +1,7 @@
 import { z } from 'zod';
 import { getLocalParts } from '../engine/dates.js';
 import { executePulseTool, PULSE_TOOLS, type PulseToolContext } from '../tools/pulse-tools.js';
+import { buildWorkspaceKnowledgePrompt } from './workspace-context.js';
 
 const AssistantTurnSchema = z.object({
   mode: z.enum(['call_tool', 'reply']),
@@ -35,6 +36,11 @@ export async function runPulseAssistantTurn(input: {
   }
 
   const todayIso = getLocalParts(new Date(), ctx.config.TZ).dateIso;
+  const workspaceContext = await buildWorkspaceKnowledgePrompt({
+    db: ctx.db,
+    timeZone: ctx.config.TZ,
+    todayIso,
+  }).catch(() => '');
   const toolCatalog = PULSE_TOOLS.map(
     (t) => `- ${t.name}: ${t.description} Schema: ${JSON.stringify(t.inputSchema)}`,
   ).join('\n');
@@ -43,18 +49,22 @@ export async function runPulseAssistantTurn(input: {
     `You are Pulse, the task accountability assistant for AH Holdings across FCB Academy UAE, Esqyre, and Fractur.`,
     `Today in ${ctx.config.TZ} is ${todayIso}. Surface: ${channelLabel}.`,
     `Caller: ${ctx.actorName ?? ctx.actorEmail ?? ctx.actorSlackId ?? 'Team member'}.`,
-    `Use tools whenever the user asks to inspect, create, elaborate, update, remind, or submit proof for tasks.`,
+    `Use tools whenever the user asks to inspect, create, elaborate, update, remind, or verify tasks.`,
     `When calling a tool, set mode="call_tool", tool_name to the exact tool name, and tool_args_json to a valid JSON object string.`,
     `When you have the answer ready, set mode="reply" and give a crisp, plain-text (or Slack mrkdwn if surface=slack) answer.`,
     ``,
+    workspaceContext,
+    ``,
     `Available tools:`,
     toolCatalog,
-  ].join('\n');
+  ]
+    .filter(Boolean)
+    .join('\n');
 
   const toolsUsed: Array<{ name: string; ok: boolean; summary: string }> = [];
   const observations: string[] = [];
 
-  for (let step = 0; step < 3; step += 1) {
+  for (let step = 0; step < 6; step += 1) {
     const prompt =
       observations.length === 0
         ? `User message: ${message}`
@@ -65,7 +75,7 @@ export async function runPulseAssistantTurn(input: {
       schema: AssistantTurnSchema,
       systemInstruction,
       prompt,
-      maxOutputTokens: 900,
+      maxOutputTokens: 2500,
       temperature: 0.15,
     });
 
@@ -92,7 +102,7 @@ export async function runPulseAssistantTurn(input: {
       observations.push(
         `Tool ${turn.data.tool_name} succeeded:\nSummary: ${result.prose}\nData: ${JSON.stringify(
           result.data,
-        ).slice(0, 6000)}`,
+        ).slice(0, 20_000)}`,
       );
     } catch (error) {
       const errMsg = error instanceof Error ? error.message : String(error);
@@ -104,9 +114,9 @@ export async function runPulseAssistantTurn(input: {
   const finalTurn = await ctx.ai.run('text', {
     schemaName: 'pulse_assistant_final',
     schema: FinalReplySchema,
-    systemInstruction: `Summarize concisely for ${channelLabel} based strictly on the tool results.`,
+    systemInstruction: `Summarize concisely for ${channelLabel} based strictly on the tool results.\n\n${workspaceContext}`,
     prompt: `User message: ${message}\n\nTool results:\n${observations.join('\n\n')}`,
-    maxOutputTokens: 600,
+    maxOutputTokens: 2000,
     temperature: 0.1,
   });
 

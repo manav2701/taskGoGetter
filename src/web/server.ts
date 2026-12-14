@@ -1331,7 +1331,7 @@ export function createHttpHandler(deps: HttpHandlerDeps) {
             : 'auto';
           const parsedTokens = Number(form.get('maxOutputTokens'));
           const maxOutputTokens =
-            Number.isInteger(parsedTokens) && parsedTokens >= 50 && parsedTokens <= 4000
+            Number.isInteger(parsedTokens) && parsedTokens >= 50 && parsedTokens <= 8192
               ? parsedTokens
               : config.GEMINI_MAX_OUTPUT_TOKENS;
 

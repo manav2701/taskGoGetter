@@ -77,7 +77,7 @@ export async function renderPeople(ctx: PageCtx): Promise<PageResult> {
     )
     .join('');
 
-  const teamRows = people
+  const teamCards = people
     .map((p) => {
       const onLeave = Boolean(p.onLeaveUntil && todayIso <= p.onLeaveUntil);
       const coCheckboxes = COMPANIES.map((co) => {
@@ -88,7 +88,7 @@ export async function renderPeople(ctx: PageCtx): Promise<PageResult> {
       }).join('');
 
       const customBadges = Object.values(p.customFields ?? {})
-        .slice(0, 8)
+        .slice(0, 10)
         .map(
           (f) =>
             `<span class="pill pill-gray" title="${escapeHtml(f.label)}">${escapeHtml(f.label)}: ${escapeHtml(f.value)}</span>`,
@@ -108,44 +108,58 @@ export async function renderPeople(ctx: PageCtx): Promise<PageResult> {
         : p.isAdmin
           ? '<span class="pill">Admin</span>'
           : '';
-      const statusLine = p.statusText
+      const companyTags = (p.companies ?? []).map((co) => companyBadge(co)).join(' ');
+      const headlineRole = [p.roleTitle, p.department].filter(Boolean).join(' · ') || 'Team member';
+      const slackStatusLine = p.statusText
         ? `<div class="sub">${escapeHtml([p.statusEmoji, p.statusText].filter(Boolean).join(' '))}</div>`
         : '';
 
-      return `<tr>
-        <td data-label="Person">
-          <span class="who" style="align-items:flex-start">${avatar(p.displayName, p.slackUserId, p.avatarUrl)}<span>
-            <span class="title">${escapeHtml(p.displayName)}${
-              p.realName && p.realName !== p.displayName ? ` <span class="muted small">(${escapeHtml(p.realName)})</span>` : ''
-            } ${roleBadge}</span>
-            <div class="sub">${p.handle ? `@${escapeHtml(p.handle)} · ` : ''}${escapeHtml(p.roleTitle ?? 'No Slack title')}${p.email ? ` · ${escapeHtml(p.email)}` : ''}${p.phone ? ` · ${escapeHtml(p.phone)}` : ''}</div>
-            <div class="sub">${escapeHtml(p.tzLabel || p.tz)}</div>
-            ${statusLine}
-            ${customBadges.length > 0 ? `<div class="profile-tags">${customBadges.join('')}</div>` : ''}
-          </span></span>
-        </td>
-        <td data-label="Load" class="num">${p.openTaskCount} open${p.overdueTaskCount > 0 ? ` <span class="pill pill-red">${p.overdueTaskCount} late</span>` : ''}</td>
-        <td data-label="Companies & Profile">
-          <form method="post" action="${basePath}/people/profile" style="display:flex;flex-direction:column;gap:6px">
-            <input type="hidden" name="userId" value="${escapeHtml(p.slackUserId)}">
-            <div class="checks-row">${coCheckboxes}</div>
-            <div class="inline-form">
-              <input type="text" name="roleTitle" value="${escapeHtml(p.roleTitle ?? '')}" placeholder="Role / title" style="width:140px;padding:5px 8px;font-size:13px">
-              <input type="text" name="phone" value="${escapeHtml(p.phone ?? '')}" placeholder="Phone" style="width:125px;padding:5px 8px;font-size:13px">
-              <input type="text" name="altEmails" value="${escapeHtml((p.altEmails ?? []).join(', '))}" placeholder="Work email(s) for Google SSO" style="width:195px;padding:5px 8px;font-size:13px">
-              <button type="submit" class="btn secondary small">Save</button>
+      return `<article class="profile-card">
+        <div class="profile-top">
+          ${avatar(p.displayName, p.slackUserId, p.avatarUrl)}
+          <div style="min-width:0;flex:1">
+            <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap">
+              <div class="profile-name">${escapeHtml(p.displayName)}</div>
+              ${roleBadge}
             </div>
-          </form>
-        </td>
-        <td data-label="Leave">
-          <form method="post" action="${basePath}/people/leave" class="inline-form">
-            <input type="hidden" name="userId" value="${escapeHtml(p.slackUserId)}">
-            <input type="date" name="untilDate" value="${escapeHtml(p.onLeaveUntil ?? '')}" style="padding:5px 8px;font-size:13px">
-            <button type="submit" class="btn secondary small">Set</button>
-            ${onLeave ? '<button type="submit" name="clear" value="1" class="btn quiet small">Resume</button>' : ''}
-          </form>
-        </td>
-      </tr>`;
+            <div class="profile-meta">${escapeHtml(headlineRole)}</div>
+          </div>
+        </div>
+        <div class="chips" style="margin:0">${companyTags || '<span class="pill pill-gray">Unassigned</span>'}</div>
+        <div class="small" style="display:flex;flex-wrap:wrap;gap:8px;align-items:center;color:var(--muted)">
+          ${p.email ? `<span>${escapeHtml(p.email)}</span><span>&middot;</span>` : ''}
+          <span class="num" style="color:var(--ink);font-weight:700">${p.openTaskCount} open</span>
+          ${p.overdueTaskCount > 0 ? `<span class="pill pill-red">${p.overdueTaskCount} late</span>` : ''}
+          ${onLeave ? `<span class="pill pill-amber">Away until ${escapeHtml(p.onLeaveUntil ?? '')}</span>` : ''}
+        </div>
+        <details class="profile-more">
+          <summary>Full Slack Profile &amp; Edit</summary>
+          <div class="profile-more-body">
+            <div class="small" style="color:var(--muted)">
+              ${p.realName && p.realName !== p.displayName ? `<div>Full name: <strong>${escapeHtml(p.realName)}</strong></div>` : ''}
+              ${p.handle ? `<div>Slack handle: <strong>@${escapeHtml(p.handle)}</strong></div>` : ''}
+              ${p.phone ? `<div>Phone: <strong>${escapeHtml(p.phone)}</strong></div>` : ''}
+              <div>Timezone: <strong>${escapeHtml(p.tzLabel || p.tz)}</strong></div>
+              ${slackStatusLine}
+            </div>
+            ${customBadges.length > 0 ? `<div class="profile-tags">${customBadges.join('')}</div>` : ''}
+            <form method="post" action="${basePath}/people/profile" style="display:flex;flex-direction:column;gap:8px;margin-top:6px">
+              <input type="hidden" name="userId" value="${escapeHtml(p.slackUserId)}">
+              <div class="checks-row">${coCheckboxes}</div>
+              <input type="text" name="roleTitle" value="${escapeHtml(p.roleTitle ?? '')}" placeholder="Role / title">
+              <input type="text" name="phone" value="${escapeHtml(p.phone ?? '')}" placeholder="Phone">
+              <input type="text" name="altEmails" value="${escapeHtml((p.altEmails ?? []).join(', '))}" placeholder="Work email(s) for Google SSO">
+              <div><button type="submit" class="btn secondary small">Save profile</button></div>
+            </form>
+            <form method="post" action="${basePath}/people/leave" class="inline-form" style="margin-top:4px">
+              <input type="hidden" name="userId" value="${escapeHtml(p.slackUserId)}">
+              <input type="date" name="untilDate" value="${escapeHtml(p.onLeaveUntil ?? '')}" aria-label="On leave until">
+              <button type="submit" class="btn secondary small">Set leave</button>
+              ${onLeave ? '<button type="submit" name="clear" value="1" class="btn quiet small">Resume</button>' : ''}
+            </form>
+          </div>
+        </details>
+      </article>`;
     })
     .join('');
 
@@ -196,10 +210,11 @@ export async function renderPeople(ctx: PageCtx): Promise<PageResult> {
         <h2>Slack Workspace Profiles (${people.length})</h2>
         <span class="muted small">${syncMetaText}</span>
       </div>
-      <div class="table-wrap"><table class="stack">
-        <thead><tr><th>Person &amp; Slack Profile</th><th>Load</th><th>Companies &amp; Overrides</th><th>On leave until</th></tr></thead>
-        <tbody>${teamRows || '<tr><td colspan="4" class="muted">No team members match this filter.</td></tr>'}</tbody>
-      </table></div>
+      ${
+        teamCards
+          ? `<div class="rf-card-grid">${teamCards}</div>`
+          : '<p class="muted" style="margin:0">No team members match this filter.</p>'
+      }
     </section>
     <div class="cols">
       <section class="card card-sage card-asym">
@@ -476,7 +491,7 @@ export async function renderAi(ctx: PageCtx): Promise<PageResult> {
           <select name="pdfEngine">${engineOptions}</select>
         </label>
         <label class="f">Longest answer, in tokens
-          <input type="number" name="maxOutputTokens" min="50" max="4000" value="${settings.maxOutputTokens}">
+          <input type="number" name="maxOutputTokens" min="50" max="8192" value="${settings.maxOutputTokens}">
         </label>
         <div class="inline-form">
           <button class="btn" type="submit">Save</button>

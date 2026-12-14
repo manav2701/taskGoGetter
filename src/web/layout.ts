@@ -167,7 +167,7 @@ const NAV: Array<{
 ];
 
 function renderTaskDialog(): string {
-  return `<dialog class="task-dialog" id="task-dialog"><div class="dlg-head"><div style="display:flex;align-items:center;gap:12px"><div class="browser-dots"><span class="b-dot b-red"></span><span class="b-dot b-yel"></span><span class="b-dot b-grn"></span></div><strong>TASK DETAILS // PROJECT PULSE</strong></div><button type="button" class="btn yellow small" data-dlg-close>&times; Close</button></div><div class="dlg-body" id="task-dialog-body"></div></dialog>`;
+  return `<dialog class="task-dialog" id="task-dialog"><div class="dlg-head"><strong>TASK DETAILS // PROJECT PULSE</strong><button type="button" class="btn secondary small" data-dlg-close>&times; Close</button></div><div class="dlg-body" id="task-dialog-body"></div></dialog>`;
 }
 
 export function renderShell(input: {
@@ -180,23 +180,6 @@ export function renderShell(input: {
 }): string {
   const { ctx, tab, page, reviewCount, openTasks, nonce } = input;
   const { basePath, config, todayIso, user } = ctx;
-
-  const nav = NAV.map(
-    (g) => `
-      <div class="nav-group">
-        <div class="nav-label">${g.group}</div>
-        ${g.items
-          .map((item) => {
-            const count = item.tab === 'review' && reviewCount > 0 ? reviewCount : 0;
-            return `<a class="nav-link" href="${basePath}?tab=${item.tab}"${
-              tab === item.tab ? ' aria-current="page"' : ''
-            }>${icon(item.icon)}<span>${item.label}</span>${
-              count ? `<span class="count" aria-label="${count} waiting">${count}</span>` : ''
-            }</a>`;
-          })
-          .join('')}
-      </div>`,
-  ).join('');
 
   const modeLabel = config.DRY_RUN
     ? 'Dry run'
@@ -220,6 +203,7 @@ export function renderShell(input: {
     { tab: 'review', label: 'Review' },
     { tab: 'people', label: 'Contacts' },
     { tab: 'connect', label: 'Claude & Slack' },
+    { tab: 'ai', label: 'AI' },
   ];
   const topLinks = topTabs
     .map((item) => {
@@ -230,6 +214,23 @@ export function renderShell(input: {
     })
     .join('');
 
+  const footerGroups = NAV.map(
+    (g) => `
+      <div>
+        <h4>${escapeHtml(g.group)}</h4>
+        <ul>
+          ${g.items
+            .map((item) => {
+              const count = item.tab === 'review' && reviewCount > 0 ? ` (${reviewCount})` : '';
+              return `<li><a href="${basePath}?tab=${item.tab}"${
+                tab === item.tab ? ' aria-current="page"' : ''
+              }>${escapeHtml(item.label)}${count}</a></li>`;
+            })
+            .join('')}
+        </ul>
+      </div>`,
+  ).join('');
+
   return `<!doctype html>
 <html lang="en">
 <head>
@@ -237,34 +238,23 @@ export function renderShell(input: {
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <meta name="robots" content="noindex, nofollow">
 <meta name="color-scheme" content="light">
-<title>${escapeHtml(page.title)} · Project Pulse</title>
+<title>${escapeHtml(page.title)} &middot; Project Pulse</title>
 ${FONTS_HEAD}
 <style>${CSS}</style>
 </head>
 <body>
+<div class="rf-blobs" aria-hidden="true"><div class="rf-blob rf-blob-1"></div><div class="rf-blob rf-blob-2"></div></div>
 <a class="skip" href="#main">Skip to content</a>
 <header class="topbar">
-  <a class="brand" href="${basePath}?tab=home">${BRAND_MARK}<span>Project Pulse</span></a>
+  <a class="brand" href="${basePath}?tab=home">${BRAND_MARK}<span>PROJECT PULSE</span></a>
   <nav class="top-links" aria-label="Primary navigation">${topLinks}</nav>
   <div class="top-actions">
-    <a class="btn secondary small" href="${basePath}?tab=home#voice-agent">${icon('mic', 14)}<span>Voice Agent</span></a>
-    <span class="pill" title="${escapeHtml(user.email)}">${escapeHtml(user.name)}</span>
+    <a class="btn secondary small" href="${basePath}?tab=home#voice-agent">${icon('mic', 14)}<span>Voice</span></a>
     <a class="btn small" href="${basePath}?tab=home#compose">${icon('plus', 14)}<span>New plan</span></a>
+    <form method="post" action="/logout" style="margin:0"><button type="submit" class="btn secondary small" title="Sign out (${escapeHtml(user.email)})">${icon('logout', 14)}<span class="sr-only">Sign out</span></button></form>
   </div>
 </header>
 <div class="app">
-  <aside class="side">
-    <nav class="side-nav" aria-label="Dashboard">${nav}</nav>
-    <div class="side-foot">
-      <div class="mode ${config.DRY_RUN || config.TEST_ONLY_USER_ID ? 'dry' : 'live'}"><span class="dot"></span>${modeLabel}</div>
-      <div>${modeDesc}</div>
-      <div style="margin-top:4px">${escapeHtml(longDate(todayIso))} · ${escapeHtml(config.TZ)}</div>
-      <div class="user-foot">
-        <span style="min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap" title="${escapeHtml(user.email)}">${escapeHtml(user.name)}</span>
-        <form method="post" action="/logout" style="margin:0"><button type="submit" class="btn secondary small" title="Sign out">${icon('logout', 14)}</button></form>
-      </div>
-    </div>
-  </aside>
   <div class="content">
     <header class="top">
       <div>
@@ -273,11 +263,39 @@ ${FONTS_HEAD}
       </div>
       ${page.actions ? `<div class="inline-form">${page.actions}</div>` : ''}
     </header>
-    <main id="main">
+    <main id="main" class="rf-rise">
 ${page.body}
     </main>
   </div>
 </div>
+<footer class="rf-foot">
+  <div class="rf-foot-grid">
+    <div>
+      <div class="rf-foot-brand">PROJECT PULSE</div>
+      <p style="margin:12px 0 0;color:rgba(228,226,221,.68);font-size:13px;line-height:1.5;max-width:30ch">
+        Delegation, proof review, and voice command across FCB Academy UAE, Esqyre, and Fractur.
+      </p>
+      <div style="margin-top:14px;display:flex;flex-wrap:wrap;gap:8px;align-items:center">
+        <span class="mode ${config.DRY_RUN || config.TEST_ONLY_USER_ID ? 'dry' : 'live'}"><span class="dot"></span>${modeLabel}</span>
+        <span style="font-size:12px;color:rgba(228,226,221,.6)">${escapeHtml(modeDesc)}</span>
+      </div>
+    </div>
+    ${footerGroups}
+    <div>
+      <h4>Session</h4>
+      <ul>
+        <li><span style="color:#E4E2DD;font-weight:700">${escapeHtml(user.name)}</span></li>
+        <li><span style="color:rgba(228,226,221,.62)">${escapeHtml(user.email)}</span></li>
+        <li><span style="color:rgba(228,226,221,.62)">${escapeHtml(longDate(todayIso))} &middot; ${escapeHtml(config.TZ)}</span></li>
+        <li style="margin-top:6px"><a href="${basePath}?tab=home#voice-agent">Open Voice Studio &rarr;</a></li>
+      </ul>
+    </div>
+  </div>
+  <div class="rf-foot-bottom">
+    <div class="rf-year" aria-hidden="true">${escapeHtml(todayIso.slice(0, 4))}</div>
+    <div class="rf-foot-copy">AH Holdings &middot; FCB Academy UAE &middot; Esqyre &middot; Fractur &middot; Raw Form</div>
+  </div>
+</footer>
 ${taskDialogHtml}
 <script nonce="${nonce}">${CLIENT_JS}</script>
 </body>
