@@ -104,11 +104,12 @@ export async function renderPeople(ctx: PageCtx): Promise<PageResult> {
         customBadges.push(`<span class="pill pill-gray">${escapeHtml(p.pronouns)}</span>`);
       }
 
-      const roleBadge = p.isOwner
-        ? '<span class="pill pill-amber">Owner</span>'
+      const isManagerUser = p.dashboardRole === 'manager' || p.isOwner;
+      const roleBadge = isManagerUser
+        ? `<span class="pill pill-red">${p.isOwner ? 'Owner / Manager' : 'Manager'}</span>`
         : p.isAdmin
-          ? '<span class="pill">Admin</span>'
-          : '';
+          ? '<span class="pill">Slack Admin · Member</span>'
+          : '<span class="pill pill-gray">Member</span>';
       const companyTags = (p.companies ?? []).map((co) => companyBadge(co)).join(' ');
       const headlineRole = [p.roleTitle, p.department].filter(Boolean).join(' · ') || 'Team member';
       const slackStatusLine = p.statusText
@@ -147,6 +148,12 @@ export async function renderPeople(ctx: PageCtx): Promise<PageResult> {
             <form method="post" action="${basePath}/people/profile" style="display:flex;flex-direction:column;gap:8px;margin-top:6px">
               <input type="hidden" name="userId" value="${escapeHtml(p.slackUserId)}">
               <div class="checks-row">${coCheckboxes}</div>
+              <label class="f">Dashboard Access Role
+                <select name="dashboardRole">
+                  <option value="member"${(p.dashboardRole ?? 'member') === 'member' ? ' selected' : ''}>Member (Slack Only)</option>
+                  <option value="manager"${p.dashboardRole === 'manager' ? ' selected' : ''}>Manager (Full Dashboard Access)</option>
+                </select>
+              </label>
               <input type="text" name="roleTitle" value="${escapeHtml(p.roleTitle ?? '')}" placeholder="Role / title">
               <input type="text" name="phone" value="${escapeHtml(p.phone ?? '')}" placeholder="Phone">
               <input type="text" name="altEmails" value="${escapeHtml((p.altEmails ?? []).join(', '))}" placeholder="Work email(s) for Google SSO">
@@ -406,7 +413,7 @@ export async function renderHealth(ctx: PageCtx): Promise<PageResult> {
     </div>
     <section class="card card-sage">
       <div class="card-head"><h2>Deployment &amp; Security</h2></div>
-      <p class="small" style="margin:0">Keep-alive monitor endpoint: <code>GET /ping</code> or <code>HEAD /ping</code> (2 bytes, no DB dependency). Authorized Google SSO domains: ${config.allowedEmailDomains.map((d) => `<code>@${escapeHtml(d)}</code>`).join(' ')}</p>
+      <p class="small" style="margin:0">Keep-alive monitor endpoint: <code>GET /ping</code> or <code>HEAD /ping</code> (2 bytes, no DB dependency). Authorized Google SSO domains: ${config.allowedEmailDomains.map((d) => `<code>@${escapeHtml(d)}</code>`).join(' ')}. Dashboard access policy: <strong>${config.DASHBOARD_MANAGER_ONLY ? 'Managers only (RBAC enforced)' : 'All allowed domain accounts'}</strong>.</p>
     </section>
     <section class="card">
       <div class="card-head"><h2>Recent events</h2></div>

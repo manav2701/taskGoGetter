@@ -174,6 +174,15 @@ describe('Leave Tracker product: Calendar, List, Monthly PDF Export & Reminder P
     );
     expect(toolOut.prose).toContain('Remote / WFH');
 
+    // 3b. AI/MCP list_leaves & update_leave_status tools work cleanly by person name
+    const listToolOut = await executePulseTool(
+      { config, db, slack, listRepo, actorSlackId: 'U_MANAV', actorName: 'Manav Mehta' },
+      'list_leaves',
+      { month: '2026-12', person: 'me' },
+    );
+    expect(listToolOut.prose).toContain('Found 1 leave');
+    expect(listToolOut.data.pdfExportUrl).toBe('/app/leave/export.pdf?month=2026-12');
+
     // 4. Calendar & List views both display Leave Tracker entries cleanly
     const calRes = await invokeHttp(handler, {
       method: 'GET',

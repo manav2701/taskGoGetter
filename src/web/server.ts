@@ -29,6 +29,8 @@ import {
 import {
   findPersonByEmail,
   getActiveRoster,
+  resolveIsDashboardManager,
+  resolvePersonForSession,
   setPersonOnLeaveUntil,
   setPersonProfile,
 } from '../db/repositories/people.js';
@@ -74,6 +76,7 @@ import {
   LEAVE_STATUSES,
   TASK_PRIORITIES,
   TASK_STATUSES,
+  type DashboardRole,
   type DraftTaskProposal,
   type LeaveStatus,
   type RecurringCadence,
@@ -105,7 +108,11 @@ import {
   renderDashboardHtml,
   type DashboardTab,
 } from './dashboard.js';
-import { renderLinkProblemPage, renderLoginPage } from './login.js';
+import {
+  renderLinkProblemPage,
+  renderLoginPage,
+  renderManagerAccessDeniedPage,
+} from './login.js';
 import { buildMonthlyLeavePdfBuffer } from './leave-pdf.js';
 import { renderTaskDetailHtml } from './pages-work.js';
 import { RateLimiter } from './rate-limit.js';
@@ -472,18 +479,20 @@ export function createHttpHandler(deps: HttpHandlerDeps) {
             return;
           }
 
-          const matchedPerson = await findPersonByEmail(db, profile.email);
+          const matchedPerson = await findPersonByEmail(db, profile.email, profile.name);
           const slackId = matchedPerson?.slackUserId ?? null;
+          const isManager = resolveIsDashboardManager({
+            email: profile.email,
+            person: matchedPerson,
+            config,
+          });
           const user: SessionUser = {
             email: profile.email,
-            name: profile.name || matchedPerson?.displayName || profile.email,
+            name: matchedPerson?.displayName || profile.name || profile.email,
             picture: profile.picture,
             slackUserId: slackId,
-            companies: matchedPerson?.companies ?? [...COMPANIES],
-            isManager:
-              !slackId ||
-              slackId === config.PULSE_MANAGER_ID ||
-              slackId === config.adminRecipientId,
+            companies: matchedPerson?.companies?.length ? matchedPerson.companies : [...COMPANIES],
+            isManager,
           };
 
           const sessionCookie = serializeCookie(
@@ -584,7 +593,47 @@ export function createHttpHandler(deps: HttpHandlerDeps) {
       }
 
       if (basePath && sessionUser) {
-        const actorId = sessionUser.slackUserId ?? config.PULSE_MANAGER_ID;
+        // Resolve the live Slack person record on every request so role promotions/revocations
+        // and email-to-Slack profile links take effect immediately without waiting 30 days.
+        const livePerson = await resolvePersonForSession(db, {
+          slackUserId: sessionUser.slackUserId,
+          email: sessionUser.email,
+          name: sessionUser.name,
+        });
+
+        const resolvedManager =
+          basePath.startsWith('/d/')
+            ? sessionUser.isManager
+            : resolveIsDashboardManager({
+                email: sessionUser.email,
+                person: livePerson,
+                config,
+              });
+
+        const activeUser: SessionUser = {
+          ...sessionUser,
+          name: livePerson?.displayName ?? sessionUser.name,
+          slackUserId: livePerson?.slackUserId ?? sessionUser.slackUserId,
+          companies: livePerson?.companies?.length ? livePerson.companies : sessionUser.companies,
+          isManager: resolvedManager,
+        };
+        sessionUser = activeUser;
+
+        if (config.DASHBOARD_MANAGER_ONLY && !activeUser.isManager && basePath === '/app') {
+          sendHtml(
+            req,
+            res,
+            403,
+            renderManagerAccessDeniedPage({
+              name: activeUser.name,
+              email: activeUser.email,
+              matchedPersonName: livePerson?.displayName ?? null,
+            }),
+          );
+          return;
+        }
+
+        const actorId = activeUser.slackUserId ?? config.PULSE_MANAGER_ID;
         const todayIso = getLocalParts(new Date(), config.TZ).dateIso;
 
         if (method === 'GET' && (subPath === '' || subPath === '/')) {
@@ -747,6 +796,11 @@ export function createHttpHandler(deps: HttpHandlerDeps) {
                 contacts,
                 defaultCompany,
                 defaultPriority,
+                actor: {
+                  slackUserId: actorId,
+                  displayName: sessionUser.name,
+                  email: sessionUser.email,
+                },
                 timeZone: config.TZ,
               });
               tasks = drafted.proposals;
@@ -1445,7 +1499,16 @@ export function createHttpHandler(deps: HttpHandlerDeps) {
               .split(',')
               .map((e) => e.trim().toLowerCase())
               .filter(Boolean);
-            await setPersonProfile(db, userId, { companies, roleTitle, phone, altEmails });
+            const rawRole = form.get('dashboardRole')?.trim();
+            const dashboardRole: DashboardRole | undefined =
+              rawRole === 'manager' || rawRole === 'member' ? rawRole : undefined;
+            await setPersonProfile(db, userId, {
+              companies,
+              roleTitle,
+              phone,
+              altEmails,
+              ...(dashboardRole ? { dashboardRole } : {}),
+            });
           }
           redirect(res, `${basePath}?tab=people&notice=contacts_saved&n=1`);
           return;

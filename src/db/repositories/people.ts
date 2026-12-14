@@ -1,5 +1,6 @@
 import type { SqlExecutor } from '../pool.js';
-import type { PersonRecord, SlackCustomFieldValue } from '../../types/domain.js';
+import type { AppConfig } from '../../config/env.js';
+import type { DashboardRole, PersonRecord, SlackCustomFieldValue } from '../../types/domain.js';
 import { normalizeCompanyName } from './contacts.js';
 
 interface PersonRow {
@@ -24,6 +25,7 @@ interface PersonRow {
   pronouns: string | null;
   is_admin: boolean | null;
   is_owner: boolean | null;
+  dashboard_role?: string | null;
   custom_fields: unknown;
   profile_synced_at: Date | string | null;
   updated_at: Date | string;
@@ -101,6 +103,7 @@ function mapPersonRow(r: PersonRow): PersonRecord {
     pronouns: r.pronouns ?? null,
     isAdmin: Boolean(r.is_admin),
     isOwner: Boolean(r.is_owner),
+    dashboardRole: r.dashboard_role === 'manager' ? 'manager' : 'member',
     customFields: normalizeCustomFields(r.custom_fields),
     profileSyncedAt: r.profile_synced_at ? new Date(r.profile_synced_at) : null,
     updatedAt: new Date(r.updated_at),
@@ -112,7 +115,7 @@ const PERSON_COLUMNS = `
   TO_CHAR(on_leave_until, 'YYYY-MM-DD') AS on_leave_until,
   companies, role_title, phone, alt_emails,
   handle, tz_label, avatar_url, status_text, status_emoji,
-  department, start_date, pronouns, is_admin, is_owner,
+  department, start_date, pronouns, is_admin, is_owner, dashboard_role,
   custom_fields, profile_synced_at, updated_at
 `;
 
@@ -256,30 +259,68 @@ export async function getPeopleByIds(
   return map;
 }
 
+const CORPORATE_EMAIL_DOMAINS = new Set([
+  'fractur.co',
+  'fracture.co',
+  'esqyre.com',
+  'esquire.com',
+  'fcpathway.com',
+  'fcbayernacademy.ae',
+  'ahholdings.ae',
+]);
+
 export async function findPersonByEmail(
   db: SqlExecutor,
   email: string,
+  fallbackName?: string | null,
 ): Promise<PersonRecord | null> {
   const norm = email.trim().toLowerCase();
-  if (!norm) return null;
-
   const roster = await getActiveRoster(db);
-  for (const p of roster) {
-    if (p.email?.toLowerCase() === norm) return p;
-    if (p.altEmails?.some((a) => a.toLowerCase() === norm)) return p;
+
+  if (norm) {
+    // 1. Exact primary email or altEmails match
+    for (const p of roster) {
+      if (p.email?.toLowerCase() === norm) return p;
+      if (p.altEmails?.some((a) => a.toLowerCase() === norm)) return p;
+    }
+
+    // 2. Fallback: match email from contacts directory linked to a Slack user
+    const contactRes = await db.query<{ slack_user_id: string }>(
+      `SELECT slack_user_id FROM contacts
+       WHERE LOWER(email) = $1 AND slack_user_id IS NOT NULL AND active = TRUE
+       LIMIT 1`,
+      [norm],
+    );
+    const linkedId = contactRes.rows[0]?.slack_user_id;
+    if (linkedId) {
+      const hit = roster.find((p) => p.slackUserId === linkedId);
+      if (hit) return hit;
+    }
+
+    // 3. Unique local-part match across sister company domains (e.g. name@esqyre.com <-> name@fractur.co)
+    const [localPart, domain] = norm.split('@');
+    if (localPart && domain && CORPORATE_EMAIL_DOMAINS.has(domain)) {
+      const localMatches = roster.filter((p) => {
+        const candidates = [p.email, ...(p.altEmails ?? [])]
+          .filter((e): e is string => Boolean(e))
+          .map((e) => e.trim().toLowerCase().split('@')[0]);
+        return candidates.includes(localPart);
+      });
+      if (localMatches.length === 1) return localMatches[0]!;
+    }
   }
 
-  // Fallback: match email from contacts directory that links to a Slack user
-  const contactRes = await db.query<{ slack_user_id: string }>(
-    `SELECT slack_user_id FROM contacts
-     WHERE LOWER(email) = $1 AND slack_user_id IS NOT NULL AND active = TRUE
-     LIMIT 1`,
-    [norm],
-  );
-  const linkedId = contactRes.rows[0]?.slack_user_id;
-  if (linkedId) {
-    return roster.find((p) => p.slackUserId === linkedId) ?? null;
+  // 4. Unique normalized name match (if email uses an alias like edouard vs edward)
+  const cleanName = (fallbackName ?? '').trim().toLowerCase().replace(/\s+/g, ' ');
+  if (cleanName) {
+    const nameMatches = roster.filter(
+      (p) =>
+        p.displayName.trim().toLowerCase() === cleanName ||
+        (p.realName ?? '').trim().toLowerCase() === cleanName,
+    );
+    if (nameMatches.length === 1) return nameMatches[0]!;
   }
+
   return null;
 }
 
@@ -291,6 +332,7 @@ export async function setPersonProfile(
     roleTitle?: string | null;
     phone?: string | null;
     altEmails?: string[];
+    dashboardRole?: DashboardRole;
   },
 ): Promise<void> {
   const sets: string[] = ['updated_at = NOW()'];
@@ -312,12 +354,75 @@ export async function setPersonProfile(
     params.push(JSON.stringify(patch.altEmails));
     sets.push(`alt_emails = $${params.length}::jsonb`);
   }
+  if (patch.dashboardRole !== undefined) {
+    params.push(patch.dashboardRole === 'manager' ? 'manager' : 'member');
+    sets.push(`dashboard_role = $${params.length}`);
+  }
 
   params.push(slackUserId);
   await db.query(
     `UPDATE people SET ${sets.join(', ')} WHERE slack_user_id = $${params.length}`,
     params,
   );
+}
+
+/**
+ * Determines whether a signed-in user holds Manager Dashboard access:
+ * 1. Assigned `dashboard_role = 'manager'` in Postgres (`people` table)
+ * 2. Slack Workspace Owner (`is_owner = true`)
+ * 3. Configured root ID (`PULSE_MANAGER_ID`, `PULSE_FALLBACK_ADMIN_ID`, or `TEST_ONLY_USER_ID`)
+ * 4. Configured in `DASHBOARD_MANAGER_EMAILS`
+ */
+export function resolveIsDashboardManager(input: {
+  email?: string | null;
+  person?: PersonRecord | null;
+  config: Pick<
+    AppConfig,
+    'PULSE_MANAGER_ID' | 'adminRecipientId' | 'TEST_ONLY_USER_ID' | 'dashboardManagerEmails'
+  >;
+}): boolean {
+  const { email, person, config } = input;
+  if (person) {
+    if (person.dashboardRole === 'manager') return true;
+    if (person.isOwner) return true;
+    if (
+      person.slackUserId === config.PULSE_MANAGER_ID ||
+      person.slackUserId === config.adminRecipientId ||
+      (config.TEST_ONLY_USER_ID && person.slackUserId === config.TEST_ONLY_USER_ID)
+    ) {
+      return true;
+    }
+    const personEmails = [person.email, ...(person.altEmails ?? [])]
+      .filter((e): e is string => Boolean(e))
+      .map((e) => e.trim().toLowerCase());
+    if (personEmails.some((e) => config.dashboardManagerEmails.includes(e))) {
+      return true;
+    }
+  }
+  const cleanEmail = (email ?? '').trim().toLowerCase();
+  if (cleanEmail && config.dashboardManagerEmails.includes(cleanEmail)) {
+    return true;
+  }
+  return false;
+}
+
+/**
+ * Resolves a session/actor's live Postgres `PersonRecord` by Slack ID first,
+ * falling back to email, sister-company domain match, or unique name match.
+ */
+export async function resolvePersonForSession(
+  db: SqlExecutor,
+  actor: { slackUserId?: string | null; email?: string | null; name?: string | null },
+): Promise<PersonRecord | null> {
+  if (actor.slackUserId) {
+    const byId = await getPeopleByIds(db, [actor.slackUserId]).catch(() => new Map<string, PersonRecord>());
+    const hit = byId.get(actor.slackUserId);
+    if (hit) return hit;
+  }
+  if (actor.email || actor.name) {
+    return findPersonByEmail(db, actor.email ?? '', actor.name).catch(() => null);
+  }
+  return null;
 }
 
 export interface PersonWithLoad extends PersonRecord {
@@ -340,7 +445,7 @@ export async function listPeopleWithLoad(
            TO_CHAR(p.on_leave_until, 'YYYY-MM-DD') AS on_leave_until,
            p.companies, p.role_title, p.phone, p.alt_emails,
            p.handle, p.tz_label, p.avatar_url, p.status_text, p.status_emoji,
-           p.department, p.start_date, p.pronouns, p.is_admin, p.is_owner,
+           p.department, p.start_date, p.pronouns, p.is_admin, p.is_owner, p.dashboard_role,
            p.custom_fields, p.profile_synced_at, p.updated_at,
            COUNT(t.slack_item_id) FILTER (WHERE t.slack_item_id IS NOT NULL) AS open_count,
            COUNT(t.slack_item_id) FILTER (WHERE t.due_date IS NOT NULL AND t.due_date < $1::date) AS overdue_count

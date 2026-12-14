@@ -2,8 +2,10 @@ import { PassThrough } from 'node:stream';
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import { afterEach, describe, expect, it } from 'vitest';
 import type { PGlite } from '@electric-sql/pglite';
+import { resolveOwnerFromRoster } from '../src/ai/draft-tasks.js';
 import { AiRouter } from '../src/ai/router.js';
-import { upsertPeople } from '../src/db/repositories/people.js';
+import { buildWorkspaceKnowledgePrompt } from '../src/ai/workspace-context.js';
+import { findPersonByEmail, upsertPeople } from '../src/db/repositories/people.js';
 import { insertProof } from '../src/db/repositories/proofs.js';
 import { getAiSettings } from '../src/db/repositories/settings.js';
 import { getTaskById, listTaskComments, upsertTasks } from '../src/db/repositories/tasks.js';
@@ -386,5 +388,188 @@ describe('Google OAuth, Persistent Sessions, Dashboard Views & Web Proof Upload'
     expect(proofRes.status).toBe(200);
     expect(JSON.parse(proofRes.body).outcome).toBe('approved');
     expect((await getTaskById(db, 'Rec_CREATED_1'))?.status).toBe('Done');
+  });
+
+  it('enforces Manager-only dashboard RBAC, resolves sister-domain email & "me" identity, and passes duties to Work Checker', async () => {
+    const setup = await createTestDb();
+    pg = setup.pg;
+    const db = setup.db;
+    const config = createTestConfig({
+      DASHBOARD_MANAGER_ONLY: true,
+      DASHBOARD_MANAGER_EMAILS: 'manav@fractur.co',
+      dashboardManagerEmails: ['manav@fractur.co'],
+    });
+
+    await upsertPeople(db, [
+      {
+        slackUserId: 'U_MANAV',
+        displayName: 'Manav Mehta',
+        email: 'manav@fractur.co',
+        roleTitle: 'Managing Partner',
+        department: 'Engineering and Operations',
+        tz: 'Asia/Dubai',
+        companies: ['Esqyre', 'Fractur'],
+        customFields: {
+          Xf1: { label: 'Role & Responsibilities', value: 'Lead software, automation & executive operations' },
+        },
+      },
+      {
+        slackUserId: 'U_SARAH',
+        displayName: 'Sarah Ali',
+        email: 'sarah@fcpathway.com',
+        roleTitle: 'Partnerships Executive',
+        department: 'Partnerships',
+        tz: 'Asia/Dubai',
+        companies: ['FCB Academy UAE'],
+        customFields: {
+          Xf2: { label: 'Role & Responsibilities', value: 'Outreach to UAE corporate sponsors and deck prep' },
+        },
+      },
+    ]);
+
+    // 1. Sister-domain email lookup & "me" self-resolution
+    const resolvedByAltDomain = await findPersonByEmail(db, 'manav@esqyre.com');
+    expect(resolvedByAltDomain?.slackUserId).toBe('U_MANAV');
+
+    const selfResolved = resolveOwnerFromRoster('me', [resolvedByAltDomain!], [], 'U_MANAV');
+    expect(selfResolved.userId).toBe('U_MANAV');
+
+    const aiKnowledge = await buildWorkspaceKnowledgePrompt({
+      db,
+      timeZone: 'Asia/Dubai',
+      todayIso: '2026-12-14',
+      actor: { email: 'manav@esqyre.com', name: 'Manav Mehta' },
+    });
+    expect(aiKnowledge).toContain('CURRENT LOGGED-IN USER');
+    expect(aiKnowledge).toContain('Lead software, automation & executive operations');
+
+    // 2. Work Checker receives task scope, subtasks, and owner's Slack duties
+    const capturedPrompts: string[] = [];
+    const { ai } = createFakeAiRouter({
+      respond: (req) => {
+        capturedPrompts.push(req.prompt);
+        return {
+          data: {
+            summary: 'Sponsorship list meets criteria.',
+            meets_criteria: 'yes',
+            score: 91,
+            confidence: 0.94,
+            evidence: 'Verified 30 contacts.',
+            missing: '',
+          },
+        };
+      },
+    });
+    await upsertTasks(db, [
+      {
+        slackListId: 'F_LIST_1',
+        slackItemId: 'Rec_DUTIES',
+        title: 'Compile FCB sponsors',
+        ownerSlackId: 'U_SARAH',
+        dueDate: '2026-12-18',
+        status: 'In progress',
+        company: 'FCB Academy UAE',
+        priority: 'high',
+        description: 'Target UAE automotive & F&B sponsors',
+        subtasks: [{ id: 's1', title: 'Export 30 sponsor contacts', done: true }],
+        doneWhen: 'Link with 30 sponsors',
+        proofLink: null,
+        proofFileIds: [],
+        createdBy: 'U_MGR',
+      },
+    ]);
+    const slack = new PulseSlackClient(
+      {
+        conversations: { open: async () => ({ ok: true, channel: { id: 'DM_X' } }) },
+        chat: { postMessage: async () => ({ ok: true, ts: '1.1' }) },
+      } as never,
+      { dryRun: true, staggerMs: 0, db },
+    );
+    const listRepo = {
+      createTaskRow: async () => 'Rec_X',
+      updateTaskCells: async () => undefined,
+    } as unknown as SlackListRepo;
+    const proofPipeline = new ProofPipeline({ config, db, slack, listRepo, ai });
+    await proofPipeline.processSubmission({
+      taskId: 'Rec_DUTIES',
+      listId: 'F_LIST_1',
+      submittedBy: 'U_SARAH',
+      note: 'Completed 30 sponsors list.',
+      skipAckDm: true,
+    });
+    expect(capturedPrompts[0]).toContain('Outreach to UAE corporate sponsors and deck prep');
+    expect(capturedPrompts[0]).toContain('Target UAE automotive & F&B sponsors');
+    expect(capturedPrompts[0]).toContain('Export 30 sponsor contacts');
+
+    // 3. Manager-only RBAC enforcement on Dashboard routes
+    const handler = createHttpHandler({ config, db, slack, listRepo, ai, proofPipeline });
+    const sarahCookie = signSessionCookie(config.DASHBOARD_SECRET, {
+      email: 'sarah@fcpathway.com',
+      name: 'Sarah Ali',
+      slackUserId: 'U_SARAH',
+      companies: ['FCB Academy UAE'],
+      isManager: false,
+    });
+    const manavCookie = signSessionCookie(config.DASHBOARD_SECRET, {
+      email: 'manav@fractur.co',
+      name: 'Manav Mehta',
+      slackUserId: 'U_MANAV',
+      companies: ['Esqyre', 'Fractur'],
+      isManager: true,
+    });
+
+    const sarahBlocked = await invokeHttp(handler, {
+      method: 'GET',
+      url: '/app?tab=home',
+      headers: { cookie: `${SESSION_COOKIE_NAME}=${encodeURIComponent(sarahCookie)}` },
+    });
+    expect(sarahBlocked.status).toBe(403);
+    expect(sarahBlocked.body).toContain('MANAGER ACCESS REQUIRED');
+
+    const manavAllowed = await invokeHttp(handler, {
+      method: 'GET',
+      url: '/app?tab=people',
+      headers: { cookie: `${SESSION_COOKIE_NAME}=${encodeURIComponent(manavCookie)}` },
+    });
+    expect(manavAllowed.status).toBe(200);
+    expect(manavAllowed.body).toContain('Dashboard Access Role');
+
+    // Manager promotes Sarah -> Sarah's existing session immediately gets 200
+    await invokeHttp(handler, {
+      method: 'POST',
+      url: '/app/people/profile',
+      headers: { cookie: `${SESSION_COOKIE_NAME}=${encodeURIComponent(manavCookie)}` },
+      body: new URLSearchParams({
+        userId: 'U_SARAH',
+        companies: 'FCB Academy UAE',
+        roleTitle: 'Partnerships Executive',
+        dashboardRole: 'manager',
+      }).toString(),
+    });
+    const sarahPromoted = await invokeHttp(handler, {
+      method: 'GET',
+      url: '/app?tab=home',
+      headers: { cookie: `${SESSION_COOKIE_NAME}=${encodeURIComponent(sarahCookie)}` },
+    });
+    expect(sarahPromoted.status).toBe(200);
+
+    // Demoting Sarah back to member immediately revokes access on the next request
+    await invokeHttp(handler, {
+      method: 'POST',
+      url: '/app/people/profile',
+      headers: { cookie: `${SESSION_COOKIE_NAME}=${encodeURIComponent(manavCookie)}` },
+      body: new URLSearchParams({
+        userId: 'U_SARAH',
+        companies: 'FCB Academy UAE',
+        roleTitle: 'Partnerships Executive',
+        dashboardRole: 'member',
+      }).toString(),
+    });
+    const sarahDemoted = await invokeHttp(handler, {
+      method: 'GET',
+      url: '/app?tab=home',
+      headers: { cookie: `${SESSION_COOKIE_NAME}=${encodeURIComponent(sarahCookie)}` },
+    });
+    expect(sarahDemoted.status).toBe(403);
   });
 });

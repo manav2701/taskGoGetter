@@ -8,6 +8,7 @@ import {
   cancelActiveLeavesForPerson,
   createLeaveEntry,
   listLeaveEntries,
+  updateLeaveStatus,
 } from '../db/repositories/leave.js';
 import { saveTaskDraft } from '../db/repositories/drafts.js';
 import { getActiveRoster, listPeopleWithLoad, setPersonOnLeaveUntil } from '../db/repositories/people.js';
@@ -44,9 +45,11 @@ import type { PulseSlackClient } from '../slack/client.js';
 import type { SlackListRepo } from '../slack/list-repo.js';
 import {
   COMPANIES,
+  LEAVE_STATUSES,
   LEAVE_TYPES,
   TASK_PRIORITIES,
   TASK_STATUSES,
+  type LeaveStatus,
   type RecurringCadence,
   type TaskPriority,
   type TaskRecord,
@@ -255,6 +258,7 @@ export const PULSE_TOOLS: PulseToolDefinition[] = [
         },
         startDate: { type: 'string', description: 'Optional YYYY-MM-DD start of leave (defaults to today).' },
         leaveType: { type: 'string', enum: [...LEAVE_TYPES] },
+        status: { type: 'string', enum: [...LEAVE_STATUSES], description: 'Defaults to Approved (pauses task reminders).' },
         note: { type: 'string', description: 'Optional leave note or coverage contact.' },
       },
       required: ['person', 'untilDate'],
@@ -262,14 +266,27 @@ export const PULSE_TOOLS: PulseToolDefinition[] = [
   },
   {
     name: 'list_leaves',
-    description: 'List team leave entries for a given month (YYYY-MM) and optional company/person filter.',
+    description: 'List team leave entries for a given month (YYYY-MM) and optional company/person filter, plus the monthly PDF export path.',
     inputSchema: {
       type: 'object',
       properties: {
         month: { type: 'string', description: 'YYYY-MM (defaults to current month).' },
         company: { type: 'string', enum: [...COMPANIES] },
-        person: { type: 'string', description: 'Optional person name, email, or Slack ID.' },
+        person: { type: 'string', description: 'Optional person name, email, or Slack ID (supports "me").' },
       },
+    },
+  },
+  {
+    name: 'update_leave_status',
+    description: 'Approve, reject, or cancel a leave request by leaveId or person, automatically syncing Slack reminder pauses.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        leaveId: { type: 'integer', description: 'Leave entry ID (e.g. from list_leaves).' },
+        person: { type: 'string', description: 'Optional person name/ID if leaveId is not known (updates latest matching leave).' },
+        status: { type: 'string', enum: ['Approved', 'Pending', 'Rejected', 'Cancelled'] },
+      },
+      required: ['status'],
     },
   },
   {
@@ -342,7 +359,7 @@ async function resolvePersonId(
     getActiveRoster(ctx.db),
     listContacts(ctx.db),
   ]);
-  const res = resolveOwnerFromRoster(hint, roster, contacts);
+  const res = resolveOwnerFromRoster(hint, roster, contacts, ctx.actorSlackId);
   if (!res.userId) {
     return { userId: null, displayName: null, error: res.note ?? `Could not find person "${hint}"` };
   }
@@ -696,6 +713,11 @@ export async function executePulseTool(
         contacts,
         defaultCompany,
         defaultPriority,
+        actor: {
+          slackUserId: actorId,
+          displayName: actorName,
+          email: ctx.actorEmail,
+        },
         now,
         timeZone: ctx.config.TZ,
       });
@@ -1061,6 +1083,10 @@ export async function executePulseTool(
       }
       const startRaw = typeof rawArgs.startDate === 'string' ? rawArgs.startDate.trim() : '';
       const startDate = isValidIsoDate(startRaw) ? startRaw : (todayIso <= untilRaw ? todayIso : untilRaw);
+      const leaveStatus =
+        typeof rawArgs.status === 'string' && (LEAVE_STATUSES as readonly string[]).includes(rawArgs.status)
+          ? rawArgs.status
+          : 'Approved';
       const entry = await createLeaveEntry(
         ctx.db,
         {
@@ -1068,14 +1094,16 @@ export async function executePulseTool(
           startDate,
           endDate: untilRaw,
           leaveType: typeof rawArgs.leaveType === 'string' ? rawArgs.leaveType : 'Annual',
-          status: 'Approved',
+          status: leaveStatus,
           note: typeof rawArgs.note === 'string' ? rawArgs.note : 'Scheduled via AI assistant',
           createdBy: actorId,
         },
         todayIso,
       );
       return {
-        prose: `Recorded ${entry.leaveType} leave for ${personRes.displayName} (${entry.startDate} to ${entry.endDate}) and paused reminders accordingly.`,
+        prose: `Recorded ${entry.leaveType} leave (${entry.status}) for ${personRes.displayName} (${entry.startDate} to ${entry.endDate})${
+          entry.status === 'Approved' ? ' and paused reminders accordingly' : ''
+        }.`,
         data: { slackUserId: personRes.userId, leaveEntry: entry, onLeaveUntil: entry.endDate },
       };
     }
@@ -1099,9 +1127,43 @@ export async function executePulseTool(
         company: company ?? undefined,
         slackUserId,
       });
+      const pdfExportUrl = `/app/leave/export.pdf?month=${ymStr}${company ? `&company=${encodeURIComponent(company)}` : ''}`;
       return {
-        prose: `Found ${entries.length} leave entry/entries for ${ymStr}${company ? ` in ${company}` : ''}.`,
-        data: { month: ymStr, count: entries.length, entries },
+        prose: `Found ${entries.length} leave entry/entries for ${ymStr}${company ? ` in ${company}` : ''}. Monthly PDF export is available at ${pdfExportUrl}.`,
+        data: { month: ymStr, count: entries.length, pdfExportUrl, entries },
+      };
+    }
+
+    case 'update_leave_status': {
+      const statusRaw = typeof rawArgs.status === 'string' ? rawArgs.status.trim() : '';
+      if (!(LEAVE_STATUSES as readonly string[]).includes(statusRaw)) {
+        throw new Error('status must be Approved, Pending, Rejected, or Cancelled.');
+      }
+      const nextStatus = statusRaw as LeaveStatus;
+      let leaveId = Number(rawArgs.leaveId);
+      if (!Number.isInteger(leaveId) || leaveId <= 0) {
+        const personHint = typeof rawArgs.person === 'string' ? rawArgs.person.trim() : '';
+        if (!personHint) throw new Error('Provide leaveId or person.');
+        const personRes = await resolvePersonId(ctx, personHint);
+        if (personRes.error || !personRes.userId) {
+          throw new Error(personRes.error ?? `Person "${personHint}" not found.`);
+        }
+        const entries = await listLeaveEntries(ctx.db, {
+          slackUserId: personRes.userId,
+          limit: 10,
+        });
+        const target =
+          entries.find((e) => e.endDate >= todayIso && e.status !== 'Cancelled') ?? entries[0];
+        if (!target) {
+          throw new Error(`No leave entry found for ${personRes.displayName}.`);
+        }
+        leaveId = target.id;
+      }
+      const updated = await updateLeaveStatus(ctx.db, leaveId, nextStatus, todayIso);
+      if (!updated) throw new Error(`Leave entry #${leaveId} not found.`);
+      return {
+        prose: `Updated ${updated.personName}'s ${updated.leaveType} leave (${updated.startDate} to ${updated.endDate}) to ${updated.status} and synced reminder pauses.`,
+        data: { leaveEntry: updated },
       };
     }
 

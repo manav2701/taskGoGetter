@@ -4,7 +4,8 @@ import { assessProof, computeScoreOutOf100 } from '../ai/verify-proof.js';
 import type { AppConfig } from '../config/env.js';
 import type { SqlExecutor } from '../db/pool.js';
 import { insertProof } from '../db/repositories/proofs.js';
-import { getTaskById, updateTaskLocalFields } from '../db/repositories/tasks.js';
+import { getPeopleByIds } from '../db/repositories/people.js';
+import { getTaskById, listOpenTasks, updateTaskLocalFields } from '../db/repositories/tasks.js';
 import { recordAppEvent } from '../db/repositories/telemetry.js';
 import { appendVerdict } from '../db/repositories/verdicts.js';
 import { buildManagerReviewBlocks } from '../slack/blocks.js';
@@ -310,6 +311,23 @@ export class ProofPipeline {
     }
 
     try {
+      const lookupIds = Array.from(
+        new Set([task.ownerSlackId, input.submittedBy].filter((v): v is string => Boolean(v))),
+      );
+      const [peopleMap, allOpen] = await Promise.all([
+        lookupIds.length > 0 ? getPeopleByIds(db, lookupIds).catch(() => new Map()) : Promise.resolve(new Map()),
+        task.ownerSlackId ? listOpenTasks(db).catch(() => []) : Promise.resolve([]),
+      ]);
+      const ownerProfile = task.ownerSlackId ? peopleMap.get(task.ownerSlackId) ?? null : null;
+      const submitterProfile = input.submittedBy ? peopleMap.get(input.submittedBy) ?? null : null;
+      const ownerTasks = task.ownerSlackId
+        ? allOpen
+            .filter((t) => t.ownerSlackId === task.ownerSlackId && t.slackItemId !== task.slackItemId)
+            .slice(0, 6)
+            .map((t) => `${t.company ? `[${t.company}] ` : ''}${t.title}`)
+            .join('; ')
+        : '';
+
       const passes = await assessProof({
         ai,
         input: {
@@ -317,6 +335,9 @@ export class ProofPipeline {
           url: cleanUrl,
           note: cleanNote,
           proofText: extractedLinkText,
+          ownerProfile,
+          submitterProfile,
+          ownerOpenTasksSummary: ownerTasks || null,
           file: primaryFile
             ? {
                 bytes: primaryFile.bytes,

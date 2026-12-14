@@ -63,6 +63,8 @@ const envSchema = z.object({
   GOOGLE_CLIENT_SECRET: optionalTrimmed,
   ALLOWED_EMAIL_DOMAINS: z.string().default('fractur.co,fcpathway.com,esqyre.com'),
   ALLOWED_EMAILS: z.string().default(''),
+  DASHBOARD_MANAGER_ONLY: booleanStringSchema.default(true),
+  DASHBOARD_MANAGER_EMAILS: z.string().default(''),
 
   // Scheduler & Safety
   TZ: z.string().default('Asia/Dubai'),
@@ -86,6 +88,7 @@ export type AppConfig = z.infer<typeof envSchema> & {
   adminRecipientId: string;
   allowedEmailDomains: string[];
   allowedEmails: string[];
+  dashboardManagerEmails: string[];
 };
 
 export function parseConfig(rawEnv: Record<string, string | undefined> = process.env): AppConfig {
@@ -110,6 +113,13 @@ export function parseConfig(rawEnv: Record<string, string | undefined> = process
         .filter(Boolean),
     ),
   );
+  const dashboardManagerEmails = Array.from(
+    new Set(
+      parsed.DASHBOARD_MANAGER_EMAILS.split(',')
+        .map((e) => e.trim().toLowerCase())
+        .filter(Boolean),
+    ),
+  );
 
   return {
     ...parsed,
@@ -117,6 +127,7 @@ export function parseConfig(rawEnv: Record<string, string | undefined> = process
     adminRecipientId: parsed.PULSE_FALLBACK_ADMIN_ID || parsed.PULSE_MANAGER_ID,
     allowedEmailDomains,
     allowedEmails,
+    dashboardManagerEmails,
   };
 }
 

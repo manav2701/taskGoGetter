@@ -68,6 +68,7 @@ export function resolveOwnerFromRoster(
   ownerHint: string,
   roster: PersonRecord[],
   contacts: ContactRecord[] = [],
+  actorSlackId?: string | null,
 ): { userId: string | null; note: string | null; inferredCompanies: string[] } {
   const activeRoster = roster.filter((p) => p.active);
   const raw = ownerHint.trim();
@@ -77,6 +78,19 @@ export function resolveOwnerFromRoster(
       note: 'No owner mentioned; please choose an owner',
       inferredCompanies: [],
     };
+  }
+
+  // First-person self references ("me", "myself", "i", "self") map directly to the signed-in caller
+  const lowerRaw = raw.toLowerCase();
+  if (actorSlackId && (lowerRaw === 'me' || lowerRaw === 'myself' || lowerRaw === 'i' || lowerRaw === 'self')) {
+    const selfPerson = activeRoster.find((p) => p.slackUserId === actorSlackId);
+    if (selfPerson) {
+      return {
+        userId: selfPerson.slackUserId,
+        note: null,
+        inferredCompanies: selfPerson.companies ?? [],
+      };
+    }
   }
 
   // Handle Slack mention format <@U12345|name> or <@U12345> or direct U.../W... ID
@@ -220,6 +234,11 @@ export async function draftTasksFromPrompt(input: {
   contacts?: ContactRecord[];
   defaultCompany?: string | null;
   defaultPriority?: TaskPriority;
+  actor?: {
+    slackUserId?: string | null;
+    displayName?: string | null;
+    email?: string | null;
+  };
   now?: Date;
   timeZone?: string;
 }): Promise<{
@@ -265,6 +284,11 @@ export async function draftTasksFromPrompt(input: {
     'You are an executive operations chief-of-staff drafting structured, actionable tasks for a Slack + ClickUp-style tracker across three sister companies under one umbrella:',
     `Companies: ${COMPANIES.join(', ')}.`,
     `Current date in ${tz}: ${todayLabel}. Note: workweek is Sunday-Thursday; Friday and Saturday are the weekend.`,
+    ...(input.actor?.displayName || input.actor?.email
+      ? [
+          `CURRENT REQUESTER: ${input.actor.displayName ?? input.actor.email}${input.actor.email ? ` (${input.actor.email})` : ''}. When the prompt says "me", "myself", or "I", set owner_hint to "${input.actor.displayName ?? input.actor.email}".`,
+        ]
+      : []),
     'Resolve relative dates like "Thursday", "tomorrow", "next week", or "the 5th" into YYYY-MM-DD relative to today.',
     'Do NOT invent Slack user IDs; put the person name/hint as spoken in owner_hint (leave empty if unspecified).',
     'Never invent an owner or due date that was not mentioned or implied.',
@@ -298,7 +322,12 @@ export async function draftTasksFromPrompt(input: {
   });
 
   const proposals: DraftTaskProposal[] = res.data.tasks.map((t) => {
-    const ownerRes = resolveOwnerFromRoster(t.owner_hint, input.roster, input.contacts);
+    const ownerRes = resolveOwnerFromRoster(
+      t.owner_hint,
+      input.roster,
+      input.contacts,
+      input.actor?.slackUserId,
+    );
     const dateRes = validateProposedDueDate(t.due_date, local.dateIso);
 
     let company = normalizeCompanyName(t.company) ?? normalizeCompanyName(input.defaultCompany);

@@ -120,3 +120,48 @@ ${FONTS_HEAD}
 </body>
 </html>`;
 }
+
+export function renderManagerAccessDeniedPage(input: {
+  name: string;
+  email: string;
+  matchedPersonName?: string | null;
+}): string {
+  return `<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="robots" content="noindex, nofollow">
+<title>Manager Access Required &middot; Project Pulse</title>
+${FONTS_HEAD}
+<style>${CSS}
+.login-rf{min-height:100vh;display:flex;align-items:center;justify-content:center;padding:32px 20px;position:relative;z-index:1}
+.login-card{width:100%;max-width:560px;background:rgba(228,226,221,.92);border:1px solid rgba(30,30,30,.24);padding:38px 34px;display:flex;flex-direction:column;gap:20px}
+.login-kicker{font-size:12px;font-weight:700;letter-spacing:.16em;text-transform:uppercase;color:var(--red)}
+</style>
+</head>
+<body>
+<div class="rf-blobs" aria-hidden="true"><div class="rf-blob rf-blob-1"></div><div class="rf-blob rf-blob-2"></div></div>
+<main class="login-rf" id="main">
+  <div class="login-card rf-rise">
+    <div style="display:flex;align-items:center;justify-content:space-between;gap:12px;border-bottom:1px solid rgba(30,30,30,.18);padding-bottom:14px">
+      <div class="brand">${BRAND_MARK}<span>PROJECT PULSE</span></div>
+      <span class="login-kicker">403 // MANAGER ACCESS ONLY</span>
+    </div>
+    <h1 style="font-size:clamp(30px,5vw,48px);line-height:.95">MANAGER ACCESS REQUIRED</h1>
+    <p style="margin:0;color:var(--muted)">
+      Signed in as <strong>${escapeHtml(input.name)}</strong> (${escapeHtml(input.email)})${
+        input.matchedPersonName ? ` &mdash; matched to Slack profile <strong>${escapeHtml(input.matchedPersonName)}</strong>` : ''
+      }. Your workspace role is currently <strong>Member</strong>, so the web management dashboard is restricted.
+    </p>
+    <p style="margin:0" class="small muted">
+      Team members receive tasks, reminders, and submit proof of work directly inside Slack (with <strong>@pulse</strong>). Ask an AH Holdings manager to grant you Dashboard Manager access under <strong>People &amp; Contacts</strong> if you need to manage tasks or leaves here.
+    </p>
+    <form method="post" action="/logout" style="margin:0">
+      <button type="submit" class="btn secondary">Sign out and switch Google account</button>
+    </form>
+  </div>
+</main>
+</body>
+</html>`;
+}

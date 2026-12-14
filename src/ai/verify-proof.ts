@@ -1,5 +1,5 @@
 import { z } from 'zod';
-import type { TaskRecord } from '../types/domain.js';
+import type { PersonRecord, TaskRecord } from '../types/domain.js';
 import type { AiRouter } from './router.js';
 import type { AiCapability } from './types.js';
 
@@ -52,11 +52,27 @@ export interface ProofAssessmentInput {
   proofText?: string | null;
   note?: string | null;
   url?: string | null;
+  ownerProfile?: PersonRecord | null;
+  submitterProfile?: PersonRecord | null;
+  ownerOpenTasksSummary?: string | null;
   file?: {
     bytes: Buffer;
     mimeType: string;
     filename: string;
   } | null;
+}
+
+function formatPersonDutiesContext(label: string, person: PersonRecord | null | undefined): string | null {
+  if (!person) return null;
+  const parts: string[] = [`${person.displayName} (${person.slackUserId})`];
+  if (person.companies?.length) parts.push(`companies: ${person.companies.join(', ')}`);
+  if (person.roleTitle) parts.push(`title: ${person.roleTitle}`);
+  if (person.department) parts.push(`dept: ${person.department}`);
+  const resp = Object.values(person.customFields ?? {}).find((f) =>
+    /responsibilit|duties/i.test(f.label),
+  );
+  if (resp?.value) parts.push(`duties: "${resp.value}"`);
+  return `${label}: ${parts.join(' | ')}`;
 }
 
 const TEXT_INLINE_MIME_PREFIXES = ['text/', 'application/json', 'application/xml'];
@@ -83,20 +99,34 @@ export async function assessProof(deps: {
   input: ProofAssessmentInput;
 }): Promise<ProofVerificationPass[]> {
   const { ai, input } = deps;
-  const { task, proofText, note, url, file } = input;
+  const { task, proofText, note, url, file, ownerProfile, submitterProfile, ownerOpenTasksSummary } =
+    input;
 
   const systemInstruction = [
-    'You assess submitted task proof for a manager review workflow.',
-    'Compare the submitted proof strictly against the task title and "done when" criteria.',
+    'You assess submitted task proof for a manager review workflow across AH Holdings (FCB Academy UAE, Esqyre, Fractur).',
+    'Compare the submitted proof strictly against the task title, scope/brief, subtasks checklist, "done when" criteria, and the assignee\'s role/duties.',
     'Assign an honest integer `score` from 0 to 100 (80-100 = meets all criteria cleanly, 50-79 = partial or needs human check, 0-49 = missing/unrelated).',
-    'Be concise: summary must be 2-3 plain English sentences describing what was actually submitted.',
+    'Be concise: summary must be 2-3 plain English sentences describing what was actually submitted and how well it matches the criteria.',
     'If the proof is unclear or insufficient to verify the criteria, set meets_criteria to "cannot_tell" or "partially" with honest confidence.',
     'Judge only what the proof actually shows. Never assume work exists because a link resolves.',
   ].join('\n');
 
+  const subtasksList =
+    task.subtasks && task.subtasks.length > 0
+      ? `Task checklist:\n${task.subtasks.map((s) => `- [${s.done ? 'x' : ' '}] ${s.title}`).join('\n')}`
+      : null;
+
   const promptSections = [
     `Task title: ${task.title}`,
+    `Company: ${task.company ?? 'General'} | Priority: ${task.priority ?? 'normal'} | Due: ${task.dueDate ?? 'none'}`,
+    task.description ? `Brief / Scope:\n${task.description}` : null,
+    subtasksList,
     `Done when criteria: ${task.doneWhen || 'No explicit criteria specified'}`,
+    formatPersonDutiesContext('Task Owner & Duties', ownerProfile),
+    submitterProfile && submitterProfile.slackUserId !== ownerProfile?.slackUserId
+      ? formatPersonDutiesContext('Submitted By', submitterProfile)
+      : null,
+    ownerOpenTasksSummary ? `Owner active tasks context: ${ownerOpenTasksSummary}` : null,
     url ? `Submitted URL: ${url}` : null,
     note ? `Submitter note: ${note}` : null,
     proofText ? `Content read from the submitted link or file:\n${proofText.slice(0, 16_000)}` : null,

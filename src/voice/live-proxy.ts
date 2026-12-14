@@ -6,6 +6,10 @@ import type { AiRouter } from '../ai/router.js';
 import { buildWorkspaceKnowledgePrompt } from '../ai/workspace-context.js';
 import type { AppConfig } from '../config/env.js';
 import type { SqlExecutor } from '../db/pool.js';
+import {
+  resolveIsDashboardManager,
+  resolvePersonForSession,
+} from '../db/repositories/people.js';
 import { recordAppEvent } from '../db/repositories/telemetry.js';
 import { getLocalParts } from '../engine/dates.js';
 import type { ProofPipeline } from '../proof/pipeline.js';
@@ -16,7 +20,7 @@ import {
   getGeminiFunctionDeclarations,
   isLikelyDuplicateTaskTitle,
 } from '../tools/pulse-tools.js';
-import type { SessionUser } from '../types/domain.js';
+import type { PersonRecord, SessionUser } from '../types/domain.js';
 import { parseCookies, SESSION_COOKIE_NAME, verifySessionCookie } from '../web/auth.js';
 
 const GEMINI_LIVE_WS_HOST =
@@ -24,20 +28,31 @@ const GEMINI_LIVE_WS_HOST =
 
 function buildVoiceSystemInstruction(
   user: SessionUser,
+  actorPerson: PersonRecord | null,
   todayIso: string,
   tz: string,
   workspaceContext: string,
 ): string {
+  const speakerName = actorPerson?.displayName ?? user.name;
+  const speakerRole = actorPerson?.roleTitle ? ` (${actorPerson.roleTitle})` : '';
+  const speakerCos =
+    actorPerson?.companies?.length
+      ? ` covering ${actorPerson.companies.join(', ')}`
+      : user.companies?.length
+        ? ` covering ${user.companies.join(', ')}`
+        : '';
+
   return [
-    `You are Pulse, the spoken executive operations voice assistant for AH Holdings across three companies: FCB Academy UAE, Esqyre, and Fractur.`,
-    `You are speaking out loud with ${user.name} (${user.email}). Today in ${tz} is ${todayIso}.`,
+    `You are Pulse, the spoken executive operations & leave voice assistant for AH Holdings across three companies: FCB Academy UAE, Esqyre, and Fractur.`,
+    `RECOGNIZED SPEAKER: You are speaking out loud with ${speakerName}${speakerRole}${speakerCos}, signed in with Google email ${user.email}${actorPerson?.slackUserId ? ` (Slack ID ${actorPerson.slackUserId})` : ''}. Address them naturally by first name and use their exact Slack profile & duties below when they say "me", "my tasks", "my duties", or "my leave". Today in ${tz} is ${todayIso}.`,
     `CAPABILITIES (call your tools immediately instead of guessing):`,
-    `- Assign & elaborate tasks: call assign_and_elaborate_tasks. When the user gives a short one-liner (like "find sponsorship contacts for FCB Academy"), the tool automatically elaborates it into concrete deliverables, subtasks, and verifiable Done-when criteria, creates it in the Slack List, and notifies the owner.`,
-    `- Query tasks, workload & calendar: call list_tasks, get_calendar_schedule, list_companies_and_contacts, or get_pulse_overview.`,
+    `- Assign & elaborate tasks: call assign_and_elaborate_tasks. When the user gives a short one-liner or assigns work to someone or to themselves ("me"), the tool matches the exact person from the roster using their name, email, companies & duties, elaborates deliverables/subtasks/Done-when criteria, writes to Slack List, and notifies the owner.`,
+    `- Query tasks, workload, duties & calendar: call list_tasks, get_calendar_schedule, list_companies_and_contacts, or get_pulse_overview.`,
     `- Update tasks (status, due date, owner, priority, company, subtasks, comments): call update_task.`,
     `- Send Slack reminders right now: call send_task_reminder.`,
     `- Inspect pending reviews & AI scores (out of 100): call list_review_queue or review_proof.`,
-    `- Proof policy: work files and PDFs are uploaded directly in Slack (attached on the Slack List task row or sent to @pulse in Slack DM), NEVER uploaded through this voice popup. If the user asks to submit a link or confirm completion via Slack, you can also run submit_task_proof on a link or explain that attaching files in Slack triggers automatic AI 0-100 scoring and manager alerts.`,
+    `- Leave Tracker integration (Calendar, List & Monthly PDF): call manage_leave (with person, startDate, untilDate, leaveType [Annual/Sick/Personal/Unpaid/Remote / WFH/Public Holiday], note — which automatically pauses Slack task reminders), list_leaves (check who is on leave in any month & get monthly PDF export path), or update_leave_status (approve, reject, cancel leave, or pass untilDate="off" to resume reminders immediately).`,
+    `- Proof policy: work files and PDFs are uploaded directly in Slack (attached on the Slack List task row or sent to @pulse in Slack DM), NEVER uploaded through this voice popup. If the user asks to submit a link or confirm completion via Slack, you can also run submit_task_proof on a link or explain that attaching files in Slack triggers automatic AI 0-100 scoring (informed by task duties & scope) and manager alerts.`,
     `VOICE RULES:`,
     `- Keep every spoken reply concise (1 to 3 short sentences). You are heard, not read.`,
     `- Act first using tools, then confirm briefly what you did.`,
@@ -86,7 +101,32 @@ export function attachVoiceWebSocketServer(server: HttpServer, deps: VoiceProxyD
     }
 
     wss.handleUpgrade(req, socket, head, (browserWs) => {
-      handleVoiceSession(browserWs, user!, deps);
+      void (async () => {
+        const actorPerson = deps.allowUnauthenticatedPreview
+          ? null
+          : await resolvePersonForSession(deps.db, {
+              slackUserId: user!.slackUserId,
+              email: user!.email,
+              name: user!.name,
+            });
+        const allowed =
+          deps.allowUnauthenticatedPreview ||
+          !deps.config.DASHBOARD_MANAGER_ONLY ||
+          resolveIsDashboardManager({
+            email: user!.email,
+            person: actorPerson,
+            config: deps.config,
+          });
+        if (!allowed) {
+          sendJsonToBrowser(browserWs, {
+            type: 'error',
+            message: 'Manager role is required to use the dashboard Live Voice Agent.',
+          });
+          browserWs.close(1008, 'Manager access required');
+          return;
+        }
+        handleVoiceSession(browserWs, user!, deps);
+      })();
     });
   });
 
@@ -176,13 +216,25 @@ function handleVoiceSession(browserWs: WebSocket, user: SessionUser, deps: Voice
     }
   };
 
+  let actorPerson: PersonRecord | null = null;
+
   geminiWs.on('open', () => {
     void (async () => {
       const todayIso = getLocalParts(new Date(), deps.config.TZ).dateIso;
+      actorPerson = await resolvePersonForSession(deps.db, {
+        slackUserId: user.slackUserId,
+        email: user.email,
+        name: user.name,
+      });
       const workspaceContext = await buildWorkspaceKnowledgePrompt({
         db: deps.db,
         timeZone: deps.config.TZ,
         todayIso,
+        actor: {
+          slackUserId: actorPerson?.slackUserId ?? user.slackUserId,
+          email: user.email,
+          name: actorPerson?.displayName ?? user.name,
+        },
       }).catch(() => '');
 
       if (geminiWs.readyState !== WebSocket.OPEN) return;
@@ -201,7 +253,13 @@ function handleVoiceSession(browserWs: WebSocket, user: SessionUser, deps: Voice
           systemInstruction: {
             parts: [
               {
-                text: buildVoiceSystemInstruction(user, todayIso, deps.config.TZ, workspaceContext),
+                text: buildVoiceSystemInstruction(
+                  user,
+                  actorPerson,
+                  todayIso,
+                  deps.config.TZ,
+                  workspaceContext,
+                ),
               },
             ],
           },
@@ -327,8 +385,9 @@ function handleVoiceSession(browserWs: WebSocket, user: SessionUser, deps: Voice
                 ai: deps.ai,
                 proofPipeline: deps.proofPipeline,
                 actorEmail: user.email,
-                actorName: user.name,
-                actorSlackId: user.slackUserId ?? deps.config.PULSE_MANAGER_ID,
+                actorName: actorPerson?.displayName ?? user.name,
+                actorSlackId:
+                  actorPerson?.slackUserId ?? user.slackUserId ?? deps.config.PULSE_MANAGER_ID,
               },
               fnName,
               fnArgs,

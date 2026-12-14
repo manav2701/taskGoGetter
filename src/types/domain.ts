@@ -124,6 +124,8 @@ export interface SlackCustomFieldValue {
   value: string;
 }
 
+export type DashboardRole = 'manager' | 'member';
+
 export interface PersonRecord {
   slackUserId: string;
   displayName: string;
@@ -132,6 +134,7 @@ export interface PersonRecord {
   tz: string;
   active: boolean;
   onLeaveUntil: string | null; // YYYY-MM-DD
+  dashboardRole?: DashboardRole;
   companies?: string[];
   roleTitle?: string | null;
   phone?: string | null;

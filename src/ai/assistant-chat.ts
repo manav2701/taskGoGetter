@@ -40,16 +40,21 @@ export async function runPulseAssistantTurn(input: {
     db: ctx.db,
     timeZone: ctx.config.TZ,
     todayIso,
+    actor: {
+      slackUserId: ctx.actorSlackId,
+      email: ctx.actorEmail,
+      name: ctx.actorName,
+    },
   }).catch(() => '');
   const toolCatalog = PULSE_TOOLS.map(
     (t) => `- ${t.name}: ${t.description} Schema: ${JSON.stringify(t.inputSchema)}`,
   ).join('\n');
 
   const systemInstruction = [
-    `You are Pulse, the task accountability assistant for AH Holdings across FCB Academy UAE, Esqyre, and Fractur.`,
+    `You are Pulse, the task accountability & leave assistant for AH Holdings across FCB Academy UAE, Esqyre, and Fractur.`,
     `Today in ${ctx.config.TZ} is ${todayIso}. Surface: ${channelLabel}.`,
-    `Caller: ${ctx.actorName ?? ctx.actorEmail ?? ctx.actorSlackId ?? 'Team member'}.`,
-    `Use tools whenever the user asks to inspect, create, elaborate, update, remind, or verify tasks.`,
+    `Caller: ${ctx.actorName ?? ctx.actorEmail ?? ctx.actorSlackId ?? 'Team member'} (email: ${ctx.actorEmail ?? 'unknown'}). Recognize them by name, role, companies, and duties from CURRENT LOGGED-IN USER below, and map "me" / "myself" / "I" directly to them.`,
+    `Use tools whenever the user asks to inspect, create, elaborate, update, remind, verify tasks, or check/manage Leave Tracker records.`,
     `When calling a tool, set mode="call_tool", tool_name to the exact tool name, and tool_args_json to a valid JSON object string.`,
     `When you have the answer ready, set mode="reply" and give a crisp, plain-text (or Slack mrkdwn if surface=slack) answer.`,
     ``,
