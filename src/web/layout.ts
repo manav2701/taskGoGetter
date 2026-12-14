@@ -9,6 +9,7 @@ import { BRAND_MARK, CLIENT_JS, CSS, escapeHtml, FONTS_HEAD, icon, longDate } fr
 export type DashboardTab =
   | 'home'
   | 'calendar'
+  | 'leave'
   | 'board'
   | 'recurring'
   | 'review'
@@ -87,6 +88,15 @@ export function renderNotice(query: URLSearchParams, config: AppConfig): string 
     case 'contacts_saved':
       text = `${n > 0 ? `${n} ` : ''}contact${n === 1 ? '' : 's'} saved to the directory.`;
       break;
+    case 'leave_saved':
+      text = 'Leave recorded and Slack reminder pauses synced.';
+      break;
+    case 'leave_updated':
+      text = 'Leave status updated and reminder schedule synced.';
+      break;
+    case 'leave_deleted':
+      text = 'Leave record removed.';
+      break;
     case 'roster_synced':
       text = `Synced ${n} Slack user profile${n === 1 ? '' : 's'} into Pulse.`;
       break;
@@ -155,6 +165,10 @@ const NAV: Array<{
       { tab: 'people', label: 'People & Contacts', icon: 'people' },
       { tab: 'connect', label: 'Claude & Slack', icon: 'connect' },
     ],
+  },
+  {
+    group: 'Products',
+    items: [{ tab: 'leave', label: 'Leave Tracker', icon: 'leave' }],
   },
   {
     group: 'System',

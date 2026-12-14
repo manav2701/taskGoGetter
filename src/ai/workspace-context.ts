@@ -1,5 +1,6 @@
 import type { SqlExecutor } from '../db/pool.js';
 import { listContacts } from '../db/repositories/contacts.js';
+import { listLeaveEntries } from '../db/repositories/leave.js';
 import { listPeopleWithLoad } from '../db/repositories/people.js';
 import { listOpenTasks } from '../db/repositories/tasks.js';
 import { COMPANIES } from '../types/domain.js';
@@ -16,10 +17,11 @@ export async function buildWorkspaceKnowledgePrompt(input: {
   todayIso: string;
 }): Promise<string> {
   const { db, timeZone, todayIso } = input;
-  const [people, contacts, openTasks] = await Promise.all([
+  const [people, contacts, openTasks, leaves] = await Promise.all([
     listPeopleWithLoad(db, todayIso),
     listContacts(db),
     listOpenTasks(db),
+    listLeaveEntries(db, { startDate: todayIso, limit: 60 }).catch(() => []),
   ]);
 
   const peopleById = new Map(people.map((p) => [p.slackUserId, p]));
@@ -77,6 +79,17 @@ export async function buildWorkspaceKnowledgePrompt(input: {
       ? `TEAM SLACK PROFILES (${people.length}):\n${peopleLines.join('\n')}`
       : 'TEAM SLACK PROFILES: None synced yet.',
   ];
+  const activeLeaves = leaves.filter((l) => l.status === 'Approved' || l.status === 'Pending');
+  if (activeLeaves.length > 0) {
+    sections.push(
+      `SCHEDULED & ACTIVE LEAVES (${activeLeaves.length}):\n${activeLeaves
+        .map(
+          (l) =>
+            `- ${l.personName}: ${l.startDate} to ${l.endDate} | type=${l.leaveType} | status=${l.status}${l.note ? ` | note="${l.note}"` : ''}`,
+        )
+        .join('\n')}`,
+    );
+  }
   if (contactLines.length > 0) {
     sections.push(`BUSINESS CONTACTS (${contacts.length}):\n${contactLines.join('\n')}`);
   }

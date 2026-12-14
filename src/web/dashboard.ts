@@ -10,6 +10,7 @@ import type { SessionUser } from '../types/domain.js';
 import { renderShell, type DashboardTab, type PageCtx, type PageResult } from './layout.js';
 import { renderCalendar } from './pages-calendar.js';
 import { renderHome } from './pages-home.js';
+import { renderLeaveTracker } from './pages-leave.js';
 import { renderAi, renderAudit, renderConnect, renderHealth, renderPeople } from './pages-system.js';
 import { renderBoard, renderHistory, renderRecurring, renderReview } from './pages-work.js';
 
@@ -20,6 +21,7 @@ export { safeExternalHref } from './pages-work.js';
 export const DASHBOARD_TABS: readonly DashboardTab[] = [
   'home',
   'calendar',
+  'leave',
   'board',
   'recurring',
   'review',
@@ -109,6 +111,7 @@ export async function renderAuditCsv(db: SqlExecutor): Promise<string> {
 const PAGES: Record<DashboardTab, (ctx: PageCtx) => Promise<PageResult>> = {
   home: renderHome,
   calendar: renderCalendar,
+  leave: renderLeaveTracker,
   board: renderBoard,
   recurring: renderRecurring,
   review: renderReview,

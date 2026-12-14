@@ -169,3 +169,49 @@ export function isValidIsoDate(val: string): boolean {
     dt.getUTCDate() === d
   );
 }
+
+export const MONTH_NAMES = [
+  'January', 'February', 'March', 'April', 'May', 'June',
+  'July', 'August', 'September', 'October', 'November', 'December',
+] as const;
+
+export const DOW_SHORT = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'] as const;
+
+export function parseYearMonth(raw: string | null, fallbackIso: string): { year: number; month: number } {
+  if (raw && /^\d{4}-\d{2}$/.test(raw)) {
+    const [y, m] = raw.split('-').map(Number);
+    if (y && m && m >= 1 && m <= 12) return { year: y, month: m };
+  }
+  const [fy, fm] = fallbackIso.split('-').map(Number);
+  return { year: fy ?? 2026, month: fm ?? 1 };
+}
+
+export function formatYearMonth(year: number, month: number): string {
+  return `${String(year).padStart(4, '0')}-${String(month).padStart(2, '0')}`;
+}
+
+export function shiftYearMonth(year: number, month: number, delta: number): { year: number; month: number } {
+  const d = new Date(Date.UTC(year, month - 1 + delta, 1));
+  return { year: d.getUTCFullYear(), month: d.getUTCMonth() + 1 };
+}
+
+export function isoWeekday(iso: string): number {
+  const [y, m, d] = iso.split('-').map(Number);
+  return new Date(Date.UTC(y ?? 1970, (m ?? 1) - 1, d ?? 1)).getUTCDay();
+}
+
+export function monthDateBounds(year: number, month: number): {
+  ymStr: string;
+  firstOfMonth: string;
+  lastOfMonth: string;
+  daysInMonth: number;
+} {
+  const ymStr = formatYearMonth(year, month);
+  const daysInMonth = new Date(Date.UTC(year, month, 0)).getUTCDate();
+  return {
+    ymStr,
+    firstOfMonth: `${ymStr}-01`,
+    lastOfMonth: `${ymStr}-${String(daysInMonth).padStart(2, '0')}`,
+    daysInMonth,
+  };
+}

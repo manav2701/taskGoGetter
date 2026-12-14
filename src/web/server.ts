@@ -37,12 +37,19 @@ import {
   deleteRecurringRule,
   setRecurringRuleActive,
 } from '../db/repositories/recurring.js';
+import {
+  cancelActiveLeavesForPerson,
+  createLeaveEntry,
+  deleteLeaveEntry,
+  listLeaveEntries,
+  updateLeaveStatus,
+} from '../db/repositories/leave.js';
 import { listProofsForTask } from '../db/repositories/proofs.js';
 import { saveAiSettings } from '../db/repositories/settings.js';
 import { addTaskComment, getTaskById, updateTaskLocalFields } from '../db/repositories/tasks.js';
 import { getLatestSweepRun, recordAppEvent } from '../db/repositories/telemetry.js';
 import { recordAiUsage } from '../db/repositories/usage.js';
-import { getLocalParts, isValidIsoDate } from '../engine/dates.js';
+import { getLocalParts, isValidIsoDate, monthDateBounds, parseYearMonth } from '../engine/dates.js';
 import type { TaskSweeper } from '../engine/sweeper.js';
 import { handleMcpOAuthRoutes } from '../mcp/oauth.js';
 import { handleMcpHttp } from '../mcp/server.js';
@@ -64,9 +71,11 @@ import { syncWorkspaceRoster } from '../slack/roster.js';
 import type { SlackListRepo } from '../slack/list-repo.js';
 import {
   COMPANIES,
+  LEAVE_STATUSES,
   TASK_PRIORITIES,
   TASK_STATUSES,
   type DraftTaskProposal,
+  type LeaveStatus,
   type RecurringCadence,
   type SessionUser,
   type TaskPriority,
@@ -97,6 +106,7 @@ import {
   type DashboardTab,
 } from './dashboard.js';
 import { renderLinkProblemPage, renderLoginPage } from './login.js';
+import { buildMonthlyLeavePdfBuffer } from './leave-pdf.js';
 import { renderTaskDetailHtml } from './pages-work.js';
 import { RateLimiter } from './rate-limit.js';
 import { FAVICON_SVG, WORKLET_JS } from './theme.js';
@@ -529,6 +539,11 @@ export function createHttpHandler(deps: HttpHandlerDeps) {
         return;
       }
 
+      if (method === 'GET' && (pathname === '/leave' || pathname === '/leave/')) {
+        redirect(res, sessionUser ? '/app?tab=leave' : '/');
+        return;
+      }
+
       /* ------------------------------------------------ authenticated dashboard (/app or /d/:token) */
       let basePath = '';
       let subPath = '';
@@ -601,6 +616,42 @@ export function createHttpHandler(deps: HttpHandlerDeps) {
             'Content-Disposition': 'attachment; filename="pulse-verdicts-audit.csv"',
           });
           res.end(csv);
+          return;
+        }
+
+        if (method === 'GET' && subPath === '/leave/export.pdf') {
+          const { year, month } = parseYearMonth(url.searchParams.get('month'), todayIso);
+          const companyFilter = normalizeCompanyName(url.searchParams.get('company')) ?? undefined;
+          const { ymStr, firstOfMonth, lastOfMonth } = monthDateBounds(year, month);
+          const [entries, roster] = await Promise.all([
+            listLeaveEntries(db, {
+              startDate: firstOfMonth,
+              endDate: lastOfMonth,
+              company: companyFilter,
+            }),
+            getActiveRoster(db),
+          ]);
+          const activeTeamCount = companyFilter
+            ? roster.filter((p) =>
+                (p.companies ?? []).some((c) => c.toLowerCase() === companyFilter.toLowerCase()),
+              ).length
+            : roster.length;
+          const pdf = buildMonthlyLeavePdfBuffer({
+            year,
+            month,
+            companyFilter,
+            generatedAtIso: todayIso,
+            timeZone: config.TZ,
+            entries,
+            activeTeamCount,
+          });
+          sendSecurityHeaders(res);
+          res.writeHead(200, {
+            'Content-Type': 'application/pdf',
+            'Content-Disposition': `attachment; filename="leave-report-${ymStr}.pdf"`,
+            'Content-Length': String(pdf.byteLength),
+          });
+          res.end(pdf);
           return;
         }
 
@@ -1272,6 +1323,68 @@ export function createHttpHandler(deps: HttpHandlerDeps) {
           return;
         }
 
+        /* ------------------------------------------------ leave tracker & reminder pauses */
+        if (method === 'POST' && subPath === '/leave/save') {
+          const form = await readFormBody(req);
+          const back = safeBackPath(form.get('back'), `${basePath}?tab=leave`);
+          const slackUserId = form.get('slackUserId')?.trim() ?? '';
+          const startDate = form.get('startDate')?.trim() ?? '';
+          const endDate = form.get('endDate')?.trim() ?? '';
+          const leaveType = form.get('leaveType')?.trim() ?? 'Annual';
+          const status = form.get('status')?.trim() ?? 'Approved';
+          const note = form.get('note')?.trim() ?? '';
+
+          if (slackUserId && isValidIsoDate(startDate) && isValidIsoDate(endDate)) {
+            await createLeaveEntry(
+              db,
+              {
+                slackUserId,
+                startDate,
+                endDate,
+                leaveType,
+                status,
+                note,
+                createdBy: actorId,
+              },
+              todayIso,
+            );
+            const sep = back.includes('?') ? '&' : '?';
+            redirect(res, `${back}${sep}notice=leave_saved`);
+            return;
+          }
+          redirect(res, back);
+          return;
+        }
+
+        if (method === 'POST' && subPath === '/leave/status') {
+          const form = await readFormBody(req);
+          const id = Number(form.get('id'));
+          const statusRaw = form.get('status')?.trim() ?? '';
+          const back = safeBackPath(form.get('back'), `${basePath}?tab=leave`);
+          if (Number.isInteger(id) && id > 0 && (LEAVE_STATUSES as readonly string[]).includes(statusRaw)) {
+            await updateLeaveStatus(db, id, statusRaw as LeaveStatus, todayIso);
+            const sep = back.includes('?') ? '&' : '?';
+            redirect(res, `${back}${sep}notice=leave_updated`);
+            return;
+          }
+          redirect(res, back);
+          return;
+        }
+
+        if (method === 'POST' && subPath === '/leave/delete') {
+          const form = await readFormBody(req);
+          const id = Number(form.get('id'));
+          const back = safeBackPath(form.get('back'), `${basePath}?tab=leave`);
+          if (Number.isInteger(id) && id > 0) {
+            await deleteLeaveEntry(db, id, todayIso);
+            const sep = back.includes('?') ? '&' : '?';
+            redirect(res, `${back}${sep}notice=leave_deleted`);
+            return;
+          }
+          redirect(res, back);
+          return;
+        }
+
         /* ------------------------------------------------ people & business contacts */
         if (method === 'POST' && subPath === '/people/leave') {
           const form = await readFormBody(req);
@@ -1281,9 +1394,22 @@ export function createHttpHandler(deps: HttpHandlerDeps) {
 
           if (userId) {
             if (clear || !untilDate) {
+              await cancelActiveLeavesForPerson(db, userId, todayIso);
               await setPersonOnLeaveUntil(db, userId, null);
             } else if (isValidIsoDate(untilDate)) {
-              await setPersonOnLeaveUntil(db, userId, untilDate);
+              await createLeaveEntry(
+                db,
+                {
+                  slackUserId: userId,
+                  startDate: todayIso <= untilDate ? todayIso : untilDate,
+                  endDate: untilDate,
+                  leaveType: 'Annual',
+                  status: 'Approved',
+                  note: 'Reminder pause from People directory',
+                  createdBy: actorId,
+                },
+                todayIso,
+              );
             }
           }
           redirect(res, `${basePath}?tab=people`);

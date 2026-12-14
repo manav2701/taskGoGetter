@@ -12,6 +12,7 @@ import {
   recordNudgeDelivery,
   releaseNudgeClaim,
 } from '../db/repositories/nudges.js';
+import { listActiveLeaveUserIdsOnDate } from '../db/repositories/leave.js';
 import { getPeopleByIds } from '../db/repositories/people.js';
 import { listRecordedProofRefsForTask } from '../db/repositories/proofs.js';
 import {
@@ -202,7 +203,10 @@ export class TaskSweeper {
     const tz = config.TZ;
     const todayIso = getLocalParts(now, tz).dateIso;
 
-    const episodes = await listOpenBlockedEpisodes(db);
+    const [episodes, activeLeaveIds] = await Promise.all([
+      listOpenBlockedEpisodes(db),
+      listActiveLeaveUserIdsOnDate(db, todayIso),
+    ]);
     let sent = 0;
     let cleared = 0;
     let errors = 0;
@@ -224,6 +228,7 @@ export class TaskSweeper {
 
       const owner = (await getPeopleByIds(db, [task.ownerSlackId])).get(task.ownerSlackId);
       if (owner && !owner.active) continue;
+      if (activeLeaveIds.has(task.slackItemId) || activeLeaveIds.has(task.ownerSlackId)) continue;
       if (owner?.onLeaveUntil && todayIso <= owner.onLeaveUntil) continue;
 
       const nextDate = addWorkdays(todayIso, config.BLOCKED_CHECKIN_WORKDAYS, tz);
@@ -419,13 +424,15 @@ export class TaskSweeper {
         };
       }
 
-      // 3 & 4. Load open tasks + batch load owners + nudge state
+      // 3 & 4. Load open tasks + batch load owners + active leaves + nudge state
+      const todayIso = getLocalParts(now, config.TZ).dateIso;
       const openTasks = await listOpenTasks(db);
       const ownerIds = Array.from(
         new Set(openTasks.map((t) => t.ownerSlackId).filter((id): id is string => Boolean(id))),
       );
-      const [peopleMap, nudgeMap] = await Promise.all([
+      const [peopleMap, activeLeaveIds, nudgeMap] = await Promise.all([
         getPeopleByIds(db, ownerIds),
+        listActiveLeaveUserIdsOnDate(db, todayIso),
         getNudgeSummariesForTasks(
           db,
           openTasks.map((t) => ({ slackItemId: t.slackItemId, dueDate: t.dueDate })),
@@ -436,7 +443,14 @@ export class TaskSweeper {
         [];
 
       for (const task of openTasks) {
-        const owner = task.ownerSlackId ? peopleMap.get(task.ownerSlackId) : undefined;
+        const rawOwner = task.ownerSlackId ? peopleMap.get(task.ownerSlackId) : undefined;
+        const owner =
+          rawOwner &&
+          task.ownerSlackId &&
+          activeLeaveIds.has(task.ownerSlackId) &&
+          (!rawOwner.onLeaveUntil || rawOwner.onLeaveUntil < todayIso)
+            ? { ...rawOwner, onLeaveUntil: todayIso }
+            : rawOwner;
         const nudgeSummary = nudgeMap.get(task.slackItemId);
 
         const evalResult = evaluateTaskEscalation({

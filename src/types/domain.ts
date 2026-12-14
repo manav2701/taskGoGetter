@@ -218,3 +218,36 @@ export interface SessionUser {
   companies: string[];
   isManager: boolean;
 }
+
+export const LEAVE_TYPES = [
+  'Annual',
+  'Sick',
+  'Personal',
+  'Unpaid',
+  'Remote / WFH',
+  'Public Holiday',
+] as const;
+
+export type LeaveType = (typeof LEAVE_TYPES)[number];
+
+export const LEAVE_STATUSES = ['Approved', 'Pending', 'Rejected', 'Cancelled'] as const;
+
+export type LeaveStatus = (typeof LEAVE_STATUSES)[number];
+
+export interface LeaveEntryRecord {
+  id: number;
+  slackUserId: string;
+  personName: string;
+  personEmail: string | null;
+  companies: string[];
+  roleTitle: string | null;
+  avatarUrl: string | null;
+  startDate: string; // YYYY-MM-DD
+  endDate: string; // YYYY-MM-DD inclusive
+  leaveType: LeaveType;
+  status: LeaveStatus;
+  note: string | null;
+  createdBy: string | null;
+  createdAt: Date;
+  updatedAt: Date;
+}

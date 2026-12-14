@@ -4,6 +4,11 @@ import type { AiRouter } from '../ai/router.js';
 import type { AppConfig } from '../config/env.js';
 import type { SqlExecutor } from '../db/pool.js';
 import { listContacts, normalizeCompanyName } from '../db/repositories/contacts.js';
+import {
+  cancelActiveLeavesForPerson,
+  createLeaveEntry,
+  listLeaveEntries,
+} from '../db/repositories/leave.js';
 import { saveTaskDraft } from '../db/repositories/drafts.js';
 import { getActiveRoster, listPeopleWithLoad, setPersonOnLeaveUntil } from '../db/repositories/people.js';
 import { listPendingReviewQueue } from '../db/repositories/proofs.js';
@@ -22,7 +27,14 @@ import {
 } from '../db/repositories/tasks.js';
 import { getLatestSweepRun } from '../db/repositories/telemetry.js';
 import { recordAiUsage } from '../db/repositories/usage.js';
-import { addCalendarDays, addWorkdays, getLocalParts, isValidIsoDate } from '../engine/dates.js';
+import {
+  addCalendarDays,
+  addWorkdays,
+  getLocalParts,
+  isValidIsoDate,
+  monthDateBounds,
+  parseYearMonth,
+} from '../engine/dates.js';
 import { buildSubtasksFromStrings, createAndNotifyTasks } from '../plan/assign.js';
 import type { ProofPipeline } from '../proof/pipeline.js';
 import type { SlackUploadedFileMeta } from '../proof/downloader.js';
@@ -32,6 +44,7 @@ import type { PulseSlackClient } from '../slack/client.js';
 import type { SlackListRepo } from '../slack/list-repo.js';
 import {
   COMPANIES,
+  LEAVE_TYPES,
   TASK_PRIORITIES,
   TASK_STATUSES,
   type RecurringCadence,
@@ -230,17 +243,33 @@ export const PULSE_TOOLS: PulseToolDefinition[] = [
   },
   {
     name: 'manage_leave',
-    description: 'Pause reminders for a team member until a return date (YYYY-MM-DD) or resume immediately.',
+    description:
+      'Log a team member leave entry (startDate..untilDate, leaveType, note) which also pauses task reminders automatically, or pass untilDate="off" to resume immediately.',
     inputSchema: {
       type: 'object',
       properties: {
         person: { type: 'string', description: 'Person name, email, or Slack ID.' },
         untilDate: {
           type: 'string',
-          description: 'YYYY-MM-DD end of leave, or "off" / empty string to clear leave.',
+          description: 'YYYY-MM-DD end of leave, or "off" / empty string to clear active leave.',
         },
+        startDate: { type: 'string', description: 'Optional YYYY-MM-DD start of leave (defaults to today).' },
+        leaveType: { type: 'string', enum: [...LEAVE_TYPES] },
+        note: { type: 'string', description: 'Optional leave note or coverage contact.' },
       },
       required: ['person', 'untilDate'],
+    },
+  },
+  {
+    name: 'list_leaves',
+    description: 'List team leave entries for a given month (YYYY-MM) and optional company/person filter.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        month: { type: 'string', description: 'YYYY-MM (defaults to current month).' },
+        company: { type: 'string', enum: [...COMPANIES] },
+        person: { type: 'string', description: 'Optional person name, email, or Slack ID.' },
+      },
     },
   },
   {
@@ -1019,16 +1048,60 @@ export async function executePulseTool(
         throw new Error(personRes.error ?? 'Person not found.');
       }
       const clearing = !untilRaw || untilRaw.toLowerCase() === 'off' || untilRaw.toLowerCase() === 'clear';
-      if (!clearing && !isValidIsoDate(untilRaw)) {
+      if (clearing) {
+        await cancelActiveLeavesForPerson(ctx.db, personRes.userId, todayIso);
+        await setPersonOnLeaveUntil(ctx.db, personRes.userId, null);
+        return {
+          prose: `Resumed reminders for ${personRes.displayName}.`,
+          data: { slackUserId: personRes.userId, onLeaveUntil: null },
+        };
+      }
+      if (!isValidIsoDate(untilRaw)) {
         throw new Error('untilDate must be YYYY-MM-DD or "off".');
       }
-      const untilDate = clearing ? null : untilRaw;
-      await setPersonOnLeaveUntil(ctx.db, personRes.userId, untilDate);
+      const startRaw = typeof rawArgs.startDate === 'string' ? rawArgs.startDate.trim() : '';
+      const startDate = isValidIsoDate(startRaw) ? startRaw : (todayIso <= untilRaw ? todayIso : untilRaw);
+      const entry = await createLeaveEntry(
+        ctx.db,
+        {
+          slackUserId: personRes.userId,
+          startDate,
+          endDate: untilRaw,
+          leaveType: typeof rawArgs.leaveType === 'string' ? rawArgs.leaveType : 'Annual',
+          status: 'Approved',
+          note: typeof rawArgs.note === 'string' ? rawArgs.note : 'Scheduled via AI assistant',
+          createdBy: actorId,
+        },
+        todayIso,
+      );
       return {
-        prose: untilDate
-          ? `Paused reminders for ${personRes.displayName} until ${untilDate}.`
-          : `Resumed reminders for ${personRes.displayName}.`,
-        data: { slackUserId: personRes.userId, onLeaveUntil: untilDate },
+        prose: `Recorded ${entry.leaveType} leave for ${personRes.displayName} (${entry.startDate} to ${entry.endDate}) and paused reminders accordingly.`,
+        data: { slackUserId: personRes.userId, leaveEntry: entry, onLeaveUntil: entry.endDate },
+      };
+    }
+
+    case 'list_leaves': {
+      const monthRaw = typeof rawArgs.month === 'string' ? rawArgs.month.trim() : null;
+      const { year, month } = parseYearMonth(monthRaw, todayIso);
+      const { ymStr, firstOfMonth, lastOfMonth } = monthDateBounds(year, month);
+      const company = normalizeCompanyName(
+        typeof rawArgs.company === 'string' ? rawArgs.company : undefined,
+      );
+      let slackUserId: string | undefined;
+      if (typeof rawArgs.person === 'string' && rawArgs.person.trim()) {
+        const res = await resolvePersonId(ctx, rawArgs.person);
+        if (res.error) throw new Error(res.error);
+        slackUserId = res.userId ?? undefined;
+      }
+      const entries = await listLeaveEntries(ctx.db, {
+        startDate: firstOfMonth,
+        endDate: lastOfMonth,
+        company: company ?? undefined,
+        slackUserId,
+      });
+      return {
+        prose: `Found ${entries.length} leave entry/entries for ${ymStr}${company ? ` in ${company}` : ''}.`,
+        data: { month: ymStr, count: entries.length, entries },
       };
     }
 
