@@ -351,6 +351,70 @@ async function resolveTaskTarget(
   return { task: null, error: `No open task matched "${args.taskTitle}".` };
 }
 
+const TITLE_STOPWORDS = new Set([
+  'the',
+  'and',
+  'for',
+  'with',
+  'from',
+  'into',
+  'that',
+  'this',
+  'all',
+  'technical',
+  'related',
+  'task',
+  'tasks',
+  'item',
+]);
+
+function normalizeTitleTokens(title: string): Set<string> {
+  const words = title
+    .toLowerCase()
+    .replace(/[^a-z0-9\s]/g, ' ')
+    .split(/\s+/)
+    .filter((w) => w.length > 1 && !TITLE_STOPWORDS.has(w));
+  return new Set(words);
+}
+
+export function isLikelyDuplicateTaskTitle(a: string, b: string): boolean {
+  const na = a.trim().toLowerCase();
+  const nb = b.trim().toLowerCase();
+  if (!na || !nb) return false;
+  if (na === nb) return true;
+
+  const ta = normalizeTitleTokens(a);
+  const tb = normalizeTitleTokens(b);
+  if (ta.size === 0 || tb.size === 0) return false;
+
+  let overlap = 0;
+  for (const w of ta) {
+    if (tb.has(w)) overlap += 1;
+  }
+  const union = ta.size + tb.size - overlap;
+  const jaccard = union > 0 ? overlap / union : 0;
+  const minContain = overlap / Math.min(ta.size, tb.size);
+  return jaccard >= 0.65 || (overlap >= 3 && minContain >= 0.8);
+}
+
+function findRecentDuplicateTask(
+  openTasks: TaskRecord[],
+  candidate: { ownerSlackId: string; title: string },
+  now: Date,
+  windowMs = 15 * 60_000,
+): TaskRecord | null {
+  const cutoffMs = now.getTime() - windowMs;
+  for (const existing of openTasks) {
+    if (existing.ownerSlackId !== candidate.ownerSlackId) continue;
+    const createdMs = existing.createdAt?.getTime() ?? 0;
+    if (createdMs < cutoffMs) continue;
+    if (isLikelyDuplicateTaskTitle(existing.title, candidate.title)) {
+      return existing;
+    }
+  }
+  return null;
+}
+
 export async function executePulseTool(
   ctx: PulseToolContext,
   name: string,
@@ -651,12 +715,41 @@ export async function executePulseTool(
         };
       }
 
+      const existingOpen = await listOpenTasks(ctx.db);
+      const uniqueRows: typeof enriched = [];
+      const deduplicated: Array<{ title: string; existingTaskId: string; existingTitle: string }> = [];
+
+      for (const p of enriched) {
+        const dup = findRecentDuplicateTask(
+          existingOpen,
+          { ownerSlackId: p.resolvedOwnerId!, title: p.title },
+          now,
+        );
+        if (dup) {
+          deduplicated.push({
+            title: p.title,
+            existingTaskId: dup.slackItemId,
+            existingTitle: dup.title,
+          });
+        } else {
+          uniqueRows.push(p);
+        }
+      }
+
+      if (uniqueRows.length === 0) {
+        const firstDup = deduplicated[0]!;
+        return {
+          prose: `Skipped duplicate creation because "${firstDup.existingTitle}" (${firstDup.existingTaskId}) was already created moments ago for the same owner.`,
+          data: { created: [], failed: [], ownersNotified: 0, deduplicated },
+        };
+      }
+
       const res = await createAndNotifyTasks({
         db: ctx.db,
         slack: ctx.slack,
         listRepo: ctx.listRepo,
         listId: ctx.config.PULSE_LIST_ID,
-        rows: enriched.map((p) => ({
+        rows: uniqueRows.map((p) => ({
           title: p.title,
           ownerSlackId: p.resolvedOwnerId!,
           dueDate: p.dueDate!,
@@ -672,6 +765,10 @@ export async function executePulseTool(
       });
 
       const nameMap = new Map(roster.map((p) => [p.slackUserId, p.displayName]));
+      const dedupNote =
+        deduplicated.length > 0
+          ? ` (skipped ${deduplicated.length} recent duplicate${deduplicated.length === 1 ? '' : 's'})`
+          : '';
       return {
         prose: `Created ${res.created.length} task${res.created.length === 1 ? '' : 's'}${
           ctx.config.DRY_RUN ? ' (dry run: Slack DMs logged)' : ` and notified ${res.ownersNotified} owner(s) in Slack`
@@ -682,8 +779,8 @@ export async function executePulseTool(
                 nameMap.get(c.ownerSlackId) ?? c.ownerSlackId
               } (due ${c.dueDate})`,
           )
-          .join('; ')}.`,
-        data: { created: res.created, failed: res.failed, ownersNotified: res.ownersNotified },
+          .join('; ')}.${dedupNote}`,
+        data: { created: res.created, failed: res.failed, ownersNotified: res.ownersNotified, deduplicated },
       };
     }
 

@@ -11,7 +11,11 @@ import { getTaskById } from '../src/db/repositories/tasks.js';
 import { ProofPipeline } from '../src/proof/pipeline.js';
 import { PulseSlackClient } from '../src/slack/client.js';
 import type { SlackListRepo } from '../src/slack/list-repo.js';
-import { getGeminiFunctionDeclarations } from '../src/tools/pulse-tools.js';
+import {
+  executePulseTool,
+  getGeminiFunctionDeclarations,
+  isLikelyDuplicateTaskTitle,
+} from '../src/tools/pulse-tools.js';
 import { SESSION_COOKIE_NAME, sha256Base64Url, signSessionCookie } from '../src/web/auth.js';
 import { createHttpHandler } from '../src/web/server.js';
 import { createFakeAiRouter } from './helpers/fake-ai.js';
@@ -351,5 +355,84 @@ Maya Patel, maya@esqyre.com, Producer, Esqyre`,
     expect(out.toolsUsed).toHaveLength(1);
     expect(out.toolsUsed[0]?.name).toBe('get_pulse_overview');
     expect(out.reply).toContain('0 open tasks');
+  });
+
+  it('prevents duplicate task creation within minutes across companies for slightly rephrased titles', async () => {
+    const setup = await createTestDb();
+    pg = setup.pg;
+    const db = setup.db;
+    const config = createTestConfig({ DRY_RUN: true });
+
+    await upsertPeople(db, [
+      {
+        slackUserId: 'U_MANAV',
+        displayName: 'Manav Mehta',
+        tz: 'Asia/Dubai',
+        companies: ['Esqyre', 'Fractur'],
+      },
+    ]);
+
+    expect(
+      isLikelyDuplicateTaskTitle(
+        'Resolve Zoho CRM and WhatsApp integration issues',
+        'Resolve Zoho CRM and WhatsApp integration technical issues',
+      ),
+    ).toBe(true);
+
+    let createdCount = 0;
+    let draftCall = 0;
+    const { ai } = createFakeAiRouter({
+      respond: () => {
+        draftCall += 1;
+        return {
+          data: {
+            tasks: [
+              {
+                title:
+                  draftCall === 1
+                    ? 'Resolve Zoho CRM and WhatsApp integration issues'
+                    : 'Resolve Zoho CRM and WhatsApp integration technical issues',
+                owner_hint: 'Manav Mehta',
+                due_date: '2026-12-20',
+                done_when: 'Both platforms sync live messages without error logs',
+                company: draftCall === 1 ? 'Fractur' : 'Esqyre',
+                priority: 'urgent',
+                description: 'Fix webhook tokens and test message sync.',
+                subtasks: ['Check API tokens', 'Verify webhooks'],
+                was_elaborated: true,
+                confidence: 0.95,
+              },
+            ],
+          },
+        };
+      },
+    });
+
+    const slack = new PulseSlackClient({} as never, { dryRun: true, staggerMs: 0, db });
+    const listRepo = {
+      listItems: async () => [],
+      createTaskRow: async () => {
+        createdCount += 1;
+        return `Rec_DUP_${createdCount}`;
+      },
+      updateTaskCells: async () => undefined,
+    } as unknown as SlackListRepo;
+
+    const first = await executePulseTool(
+      { config, db, slack, listRepo, ai, actorSlackId: 'U_MANAV', actorName: 'Manav Mehta' },
+      'assign_and_elaborate_tasks',
+      { request: 'Assign me an urgent task to fix Zoho CRM and WhatsApp integration today' },
+    );
+    expect((first.data.created as unknown[]).length).toBe(1);
+
+    const second = await executePulseTool(
+      { config, db, slack, listRepo, ai, actorSlackId: 'U_MANAV', actorName: 'Manav Mehta' },
+      'assign_and_elaborate_tasks',
+      { request: 'Assign me an urgent task to fix Zoho CRM and WhatsApp integration technical issues' },
+    );
+    expect((second.data.created as unknown[]).length).toBe(0);
+    expect((second.data.deduplicated as unknown[]).length).toBe(1);
+    expect(second.prose).toContain('Skipped duplicate');
+    expect(createdCount).toBe(1);
   });
 });

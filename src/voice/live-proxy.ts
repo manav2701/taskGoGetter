@@ -1,3 +1,4 @@
+import crypto from 'node:crypto';
 import type { Server as HttpServer, IncomingMessage } from 'node:http';
 import type { Duplex } from 'node:stream';
 import WebSocket, { WebSocketServer } from 'ws';
@@ -10,7 +11,11 @@ import { getLocalParts } from '../engine/dates.js';
 import type { ProofPipeline } from '../proof/pipeline.js';
 import type { PulseSlackClient } from '../slack/client.js';
 import type { SlackListRepo } from '../slack/list-repo.js';
-import { executePulseTool, getGeminiFunctionDeclarations } from '../tools/pulse-tools.js';
+import {
+  executePulseTool,
+  getGeminiFunctionDeclarations,
+  isLikelyDuplicateTaskTitle,
+} from '../tools/pulse-tools.js';
 import type { SessionUser } from '../types/domain.js';
 import { parseCookies, SESSION_COOKIE_NAME, verifySessionCookie } from '../web/auth.js';
 
@@ -36,6 +41,7 @@ function buildVoiceSystemInstruction(
     `VOICE RULES:`,
     `- Keep every spoken reply concise (1 to 3 short sentences). You are heard, not read.`,
     `- Act first using tools, then confirm briefly what you did.`,
+    `- SINGLE TASK DISCIPLINE: When the user asks for one task, call assign_and_elaborate_tasks ONCE and wait for the tool response. NEVER duplicate one task across multiple companies (such as both Esqyre and Fractur) unless the user explicitly asks to create separate company tasks.`,
     `- Never read long tables or raw IDs aloud; summarize the key names, dates, and companies clearly.`,
     `- Understand accented or rapid speech charitably; only ask a clarifying question when the owner or company genuinely cannot be resolved.`,
     workspaceContext ? `\n${workspaceContext}` : '',
@@ -106,11 +112,54 @@ function handleVoiceSession(browserWs: WebSocket, user: SessionUser, deps: Voice
 
   const upstreamUrl = `${GEMINI_LIVE_WS_HOST}?key=${encodeURIComponent(apiKey)}`;
   const geminiWs = new WebSocket(upstreamUrl);
+  const sessionId = crypto.randomUUID().slice(0, 8);
   let closed = false;
+  let heardBuf = '';
+  let saidBuf = '';
+  let toolQueue: Promise<void> = Promise.resolve();
+  let lastAssignRecord: { request: string; atMs: number; summary: string } | null = null;
+
+  const logVoiceEvent = (
+    role: 'user' | 'typed' | 'assistant' | 'tool' | 'session',
+    text: string,
+    extra: Record<string, unknown> = {},
+  ): void => {
+    const clean = text.replace(/\s+/g, ' ').trim();
+    if (!clean) return;
+    void recordAppEvent(deps.db, {
+      level: 'info',
+      category: 'voice_transcript',
+      message: `[voice:${sessionId}] ${role}: ${clean.slice(0, 500)}`,
+      meta: {
+        sessionId,
+        actorEmail: user.email,
+        actorName: user.name,
+        role,
+        text: clean.slice(0, 2000),
+        ...extra,
+      },
+    }).catch(() => undefined);
+  };
+
+  const flushHeard = (): void => {
+    if (heardBuf.trim()) {
+      logVoiceEvent('user', heardBuf);
+      heardBuf = '';
+    }
+  };
+
+  const flushSaid = (): void => {
+    if (saidBuf.trim()) {
+      logVoiceEvent('assistant', saidBuf);
+      saidBuf = '';
+    }
+  };
 
   const closeBoth = (): void => {
     if (closed) return;
     closed = true;
+    flushHeard();
+    flushSaid();
     try {
       if (geminiWs.readyState === WebSocket.OPEN || geminiWs.readyState === WebSocket.CONNECTING) {
         geminiWs.close();
@@ -199,14 +248,18 @@ function handleVoiceSession(browserWs: WebSocket, user: SessionUser, deps: Voice
     const sc = msg.serverContent as Record<string, unknown> | undefined;
     if (sc) {
       if (sc.interrupted === true) {
+        flushSaid();
         sendJsonToBrowser(browserWs, { type: 'interrupted' });
       }
       const inTx = (sc.inputTranscription as { text?: string } | undefined)?.text;
       if (inTx) {
+        heardBuf += inTx;
         sendJsonToBrowser(browserWs, { type: 'heard', text: inTx });
       }
       const outTx = (sc.outputTranscription as { text?: string } | undefined)?.text;
       if (outTx) {
+        flushHeard();
+        saidBuf += outTx;
         sendJsonToBrowser(browserWs, { type: 'said', text: outTx });
       }
       const parts = (sc.modelTurn as { parts?: Array<Record<string, unknown>> } | undefined)?.parts;
@@ -220,6 +273,8 @@ function handleVoiceSession(browserWs: WebSocket, user: SessionUser, deps: Voice
         }
       }
       if (sc.turnComplete === true) {
+        flushHeard();
+        flushSaid();
         sendJsonToBrowser(browserWs, { type: 'turn_end' });
       }
     }
@@ -228,12 +283,41 @@ function handleVoiceSession(browserWs: WebSocket, user: SessionUser, deps: Voice
       | { functionCalls?: Array<{ id?: string; name?: string; args?: Record<string, unknown> }> }
       | undefined;
     if (toolCall?.functionCalls && Array.isArray(toolCall.functionCalls)) {
-      void (async () => {
+      const calls = toolCall.functionCalls;
+      toolQueue = toolQueue.then(async () => {
+        flushHeard();
         const responses: Array<{ id?: string; name: string; response: Record<string, unknown> }> = [];
-        for (const call of toolCall.functionCalls!) {
+        for (const call of calls) {
           const fnName = call.name ?? '';
           const fnArgs = call.args ?? {};
           try {
+            if (fnName === 'assign_and_elaborate_tasks' && !fnArgs.previewOnly) {
+              const reqText = typeof fnArgs.request === 'string' ? fnArgs.request.trim() : '';
+              const nowMs = Date.now();
+              if (
+                reqText &&
+                lastAssignRecord &&
+                nowMs - lastAssignRecord.atMs < 30_000 &&
+                isLikelyDuplicateTaskTitle(reqText, lastAssignRecord.request)
+              ) {
+                const dupMsg = `Skipped duplicate task creation within the same voice session (already handled: ${lastAssignRecord.summary}).`;
+                logVoiceEvent('tool', `${fnName} deduped: ${dupMsg}`, { fnName, args: fnArgs, ok: true });
+                sendJsonToBrowser(browserWs, {
+                  type: 'tool',
+                  name: fnName,
+                  ok: true,
+                  args: fnArgs,
+                  summary: dupMsg,
+                });
+                responses.push({
+                  id: call.id,
+                  name: fnName,
+                  response: { result: dupMsg, data: { deduplicated: true } },
+                });
+                continue;
+              }
+            }
+
             const out = await executePulseTool(
               {
                 config: deps.config,
@@ -249,6 +333,13 @@ function handleVoiceSession(browserWs: WebSocket, user: SessionUser, deps: Voice
               fnName,
               fnArgs,
             );
+            if (fnName === 'assign_and_elaborate_tasks' && !fnArgs.previewOnly) {
+              const reqText = typeof fnArgs.request === 'string' ? fnArgs.request.trim() : '';
+              if (reqText) {
+                lastAssignRecord = { request: reqText, atMs: Date.now(), summary: out.prose };
+              }
+            }
+            logVoiceEvent('tool', `${fnName}: ${out.prose}`, { fnName, args: fnArgs, ok: true });
             sendJsonToBrowser(browserWs, {
               type: 'tool',
               name: fnName,
@@ -263,6 +354,7 @@ function handleVoiceSession(browserWs: WebSocket, user: SessionUser, deps: Voice
             });
           } catch (error) {
             const errMsg = error instanceof Error ? error.message : String(error);
+            logVoiceEvent('tool', `${fnName} error: ${errMsg}`, { fnName, args: fnArgs, ok: false });
             sendJsonToBrowser(browserWs, {
               type: 'tool',
               name: fnName,
@@ -280,7 +372,7 @@ function handleVoiceSession(browserWs: WebSocket, user: SessionUser, deps: Voice
         if (geminiWs.readyState === WebSocket.OPEN) {
           geminiWs.send(JSON.stringify({ toolResponse: { functionResponses: responses } }));
         }
-      })();
+      });
     }
   });
 
@@ -304,6 +396,7 @@ function handleVoiceSession(browserWs: WebSocket, user: SessionUser, deps: Voice
     try {
       const msg = JSON.parse(String(data)) as { type?: string; text?: string };
       if (msg.type === 'text' && typeof msg.text === 'string' && msg.text.trim()) {
+        logVoiceEvent('typed', msg.text.trim());
         geminiWs.send(
           JSON.stringify({
             clientContent: {

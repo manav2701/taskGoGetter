@@ -1,5 +1,6 @@
 import { GoogleGenAI } from '@google/genai';
 import { z } from 'zod';
+import { parseStructuredJson, StructuredJsonParseError } from './json-parse.js';
 import type { AiClient, AiGenerateRequest, AiProviderName, AiResult, ModelOption } from './types.js';
 
 const INLINE_MAX_BYTES = 20 * 1024 * 1024; // 20 MB per Pulse plan Section 8
@@ -108,36 +109,77 @@ export class GeminiClient implements AiClient {
         }
       }
 
-      parts.push({ text: request.prompt });
+      const jsonSchema = z.toJSONSchema(request.schema);
+      const minBudget = request.file ? 4096 : 2048;
+      const firstBudget = Math.max(request.maxOutputTokens || minBudget, minBudget);
 
-      const response = await this.ai.models.generateContent({
-        model: request.model,
-        contents: [{ role: 'user', parts }],
-        config: {
-          systemInstruction: request.systemInstruction,
-          temperature: request.temperature ?? 0.1,
-          maxOutputTokens: request.maxOutputTokens,
-          responseMimeType: 'application/json',
-          responseJsonSchema: z.toJSONSchema(request.schema),
-        },
-      });
+      const invoke = async (maxTokens: number, promptText: string) => {
+        const turnParts: GeminiPart[] = [...parts, { text: promptText }];
+        const response = await this.ai.models.generateContent({
+          model: request.model,
+          contents: [{ role: 'user', parts: turnParts }],
+          config: {
+            systemInstruction: request.systemInstruction,
+            temperature: request.temperature ?? 0.1,
+            maxOutputTokens: maxTokens,
+            responseMimeType: 'application/json',
+            responseJsonSchema: jsonSchema,
+          },
+        });
+        const rawText = response.text ?? '';
+        const finishReason = response.candidates?.[0]?.finishReason ?? '';
+        const tokensIn = response.usageMetadata?.promptTokenCount ?? 0;
+        const tokensOut = response.usageMetadata?.candidatesTokenCount ?? 0;
+        return { rawText, finishReason, tokensIn, tokensOut };
+      };
 
-      const rawText = response.text;
-      if (!rawText) {
-        throw new Error(`Gemini model ${request.model} returned an empty response`);
+      let totalIn = 0;
+      let totalOut = 0;
+      const first = await invoke(firstBudget, request.prompt);
+      totalIn += first.tokensIn;
+      totalOut += first.tokensOut;
+
+      let parsedRaw: unknown;
+      try {
+        if (!first.rawText) {
+          throw new StructuredJsonParseError(
+            `Gemini model ${request.model} returned an empty response`,
+            '',
+          );
+        }
+        if (first.finishReason === 'MAX_TOKENS') {
+          parsedRaw = parseStructuredJson(first.rawText);
+        } else {
+          parsedRaw = parseStructuredJson(first.rawText);
+        }
+      } catch (err) {
+        const shouldRetry =
+          err instanceof StructuredJsonParseError || first.finishReason === 'MAX_TOKENS';
+        if (!shouldRetry) throw err;
+
+        const retryBudget = Math.max(firstBudget * 2, 8192);
+        const retryPrompt = `${request.prompt}\n\nIMPORTANT: Output strictly valid, complete, compact JSON matching the schema. Properly escape all quotes and newlines inside string values and never truncate.`;
+        const second = await invoke(retryBudget, retryPrompt);
+        totalIn += second.tokensIn;
+        totalOut += second.tokensOut;
+
+        if (!second.rawText) {
+          throw new Error(
+            `Gemini model ${request.model} returned an empty response on retry (${err instanceof Error ? err.message : String(err)})`,
+          );
+        }
+        parsedRaw = parseStructuredJson(second.rawText);
       }
 
-      const data = request.schema.parse(JSON.parse(rawText));
-      const tokensIn = response.usageMetadata?.promptTokenCount ?? 0;
-      const tokensOut = response.usageMetadata?.candidatesTokenCount ?? 0;
+      const data = request.schema.parse(parsedRaw);
 
       return {
         data,
         provider: 'gemini',
         model: request.model,
-        tokensIn,
-        tokensOut,
-        estimatedCostUsd: estimateGeminiCostUsd(request.model, tokensIn, tokensOut),
+        tokensIn: totalIn,
+        tokensOut: totalOut,
+        estimatedCostUsd: estimateGeminiCostUsd(request.model, totalIn, totalOut),
       };
     } finally {
       if (uploadedFileName) {

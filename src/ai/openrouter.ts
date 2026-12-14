@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { parseStructuredJson, StructuredJsonParseError } from './json-parse.js';
 import type {
   AiClient,
   AiGenerateRequest,
@@ -100,33 +101,8 @@ export class OpenRouterClient implements AiClient {
       }
     }
 
-    const body: Record<string, unknown> = {
-      model: request.model,
-      messages: [
-        ...(request.systemInstruction
-          ? [{ role: 'system', content: request.systemInstruction }]
-          : []),
-        { role: 'user', content },
-      ],
-      max_tokens: request.maxOutputTokens,
-      temperature: request.temperature ?? 0.1,
-      response_format: {
-        type: 'json_schema',
-        json_schema: {
-          name: request.schemaName,
-          strict: true,
-          schema: z.toJSONSchema(request.schema),
-        },
-      },
-      // Only route to endpoints that actually enforce the schema.
-      provider: { require_parameters: true },
-      // Ask for the real charged cost back, so attribution does not rely on our table.
-      usage: { include: true },
-    };
-
+    const jsonSchema = z.toJSONSchema(request.schema);
     const plugins = buildPlugins(request.pdfEngine, isPdf);
-    if (plugins) body.plugins = plugins;
-
     const headers: Record<string, string> = {
       Authorization: `Bearer ${this.apiKey}`,
       'Content-Type': 'application/json',
@@ -134,47 +110,109 @@ export class OpenRouterClient implements AiClient {
     };
     if (this.deps.appUrl) headers['HTTP-Referer'] = this.deps.appUrl;
 
-    const resp = await fetchFn(`${OPENROUTER_BASE}/chat/completions`, {
-      method: 'POST',
-      headers,
-      body: JSON.stringify(body),
-      signal: AbortSignal.timeout(120_000),
-    });
+    const invoke = async (maxTokens: number, promptText: string) => {
+      const turnContent: ChatContentPart[] = [{ type: 'text', text: promptText }, ...content.slice(1)];
+      const body: Record<string, unknown> = {
+        model: request.model,
+        messages: [
+          ...(request.systemInstruction
+            ? [{ role: 'system', content: request.systemInstruction }]
+            : []),
+          { role: 'user', content: turnContent },
+        ],
+        max_tokens: maxTokens,
+        temperature: request.temperature ?? 0.1,
+        response_format: {
+          type: 'json_schema',
+          json_schema: {
+            name: request.schemaName,
+            strict: true,
+            schema: jsonSchema,
+          },
+        },
+        // Only route to endpoints that actually enforce the schema.
+        provider: { require_parameters: true },
+        // Ask for the real charged cost back, so attribution does not rely on our table.
+        usage: { include: true },
+      };
+      if (plugins) body.plugins = plugins;
 
-    const payload = (await resp.json().catch(() => null)) as ChatCompletionResponse | null;
+      const resp = await fetchFn(`${OPENROUTER_BASE}/chat/completions`, {
+        method: 'POST',
+        headers,
+        body: JSON.stringify(body),
+        signal: AbortSignal.timeout(120_000),
+      });
 
-    if (!resp.ok || payload?.error) {
-      const reason = payload?.error?.message ?? `HTTP ${resp.status} ${resp.statusText}`;
-      throw new Error(`OpenRouter request failed for ${request.model}: ${reason}`);
+      const payload = (await resp.json().catch(() => null)) as ChatCompletionResponse | null;
+      if (!resp.ok || payload?.error) {
+        const reason = payload?.error?.message ?? `HTTP ${resp.status} ${resp.statusText}`;
+        throw new Error(`OpenRouter request failed for ${request.model}: ${reason}`);
+      }
+
+      const rawText = payload?.choices?.[0]?.message?.content ?? '';
+      const finishReason = payload?.choices?.[0]?.finish_reason ?? 'unknown';
+      if (!rawText) {
+        throw new Error(
+          `OpenRouter model ${request.model} returned no content (finish_reason=${finishReason})`,
+        );
+      }
+
+      return {
+        rawText,
+        finishReason,
+        model: payload?.model ?? request.model,
+        tokensIn: payload?.usage?.prompt_tokens ?? 0,
+        tokensOut: payload?.usage?.completion_tokens ?? 0,
+        cost: typeof payload?.usage?.cost === 'number' ? payload.usage.cost : null,
+      };
+    };
+
+    const first = await invoke(request.maxOutputTokens, request.prompt);
+    let totalIn = first.tokensIn;
+    let totalOut = first.tokensOut;
+    let chargedCost = first.cost;
+    let resolvedModel = first.model;
+    let parsedRaw: unknown;
+
+    try {
+      parsedRaw = parseStructuredJson(first.rawText);
+    } catch (err) {
+      const shouldRetry =
+        err instanceof StructuredJsonParseError || first.finishReason === 'length';
+      if (!shouldRetry) throw err;
+
+      const retryMax = Math.max(request.maxOutputTokens * 2, 4096);
+      const retryPrompt = `${request.prompt}\n\nIMPORTANT: Output strictly valid, complete, compact JSON matching the schema without truncating strings.`;
+      const second = await invoke(retryMax, retryPrompt);
+      totalIn += second.tokensIn;
+      totalOut += second.tokensOut;
+      resolvedModel = second.model;
+      if (chargedCost !== null && second.cost !== null) {
+        chargedCost += second.cost;
+      } else {
+        chargedCost = second.cost ?? chargedCost;
+      }
+      parsedRaw = parseStructuredJson(second.rawText);
     }
 
-    const rawText = payload?.choices?.[0]?.message?.content;
-    if (!rawText) {
-      const finish = payload?.choices?.[0]?.finish_reason ?? 'unknown';
-      throw new Error(
-        `OpenRouter model ${request.model} returned no content (finish_reason=${finish})`,
-      );
-    }
-
-    const data = request.schema.parse(JSON.parse(rawText));
-    const tokensIn = payload?.usage?.prompt_tokens ?? 0;
-    const tokensOut = payload?.usage?.completion_tokens ?? 0;
+    const data = request.schema.parse(parsedRaw);
 
     // Prefer the cost OpenRouter actually charged; fall back to the catalog's rates.
-    let estimatedCostUsd = typeof payload?.usage?.cost === 'number' ? payload.usage.cost : null;
+    let estimatedCostUsd = chargedCost;
     if (estimatedCostUsd === null) {
       const pricing = (await this.deps.pricingFor?.(request.model)) ?? null;
       estimatedCostUsd = pricing
-        ? (tokensIn / 1_000_000) * pricing.inPerM + (tokensOut / 1_000_000) * pricing.outPerM
+        ? (totalIn / 1_000_000) * pricing.inPerM + (totalOut / 1_000_000) * pricing.outPerM
         : 0;
     }
 
     return {
       data,
       provider: 'openrouter',
-      model: payload?.model ?? request.model,
-      tokensIn,
-      tokensOut,
+      model: resolvedModel,
+      tokensIn: totalIn,
+      tokensOut: totalOut,
       estimatedCostUsd: Number(estimatedCostUsd.toFixed(6)),
     };
   }

@@ -1,6 +1,7 @@
 import { afterEach, describe, expect, it } from 'vitest';
 import type { PGlite } from '@electric-sql/pglite';
 import { z } from 'zod';
+import { parseStructuredJson, StructuredJsonParseError } from '../src/ai/json-parse.js';
 import { OpenRouterCatalog, OpenRouterClient, parseCatalogModel } from '../src/ai/openrouter.js';
 import { AiRouter } from '../src/ai/router.js';
 import { isCostEfficient } from '../src/ai/types.js';
@@ -282,5 +283,68 @@ describe('Provider-agnostic AI layer', () => {
 
     expect(settings.provider).toBe('gemini');
     expect(settings.isDefault).toBe(true);
+  });
+
+  it('strips markdown fences in structured JSON and retries once on truncated JSON output', async () => {
+    expect(parseStructuredJson('```json\n{"ok":true}\n```')).toEqual({ ok: true });
+    expect(() => parseStructuredJson('{\n  "summary": "Unterminated')).toThrow(
+      StructuredJsonParseError,
+    );
+
+    const calls: Array<Record<string, unknown>> = [];
+    const client = new OpenRouterClient('sk-test', {
+      fetchImpl: async (_url, init) => {
+        const body = JSON.parse(String(init?.body)) as Record<string, unknown>;
+        calls.push(body);
+        if (calls.length === 1) {
+          return new Response(
+            JSON.stringify({
+              model: 'cheap/vision',
+              choices: [
+                {
+                  message: { content: '{\n  "summary": "Unterminated string' },
+                  finish_reason: 'length',
+                },
+              ],
+              usage: { prompt_tokens: 100, completion_tokens: 12 },
+            }),
+            { status: 200, headers: { 'content-type': 'application/json' } },
+          );
+        }
+        return new Response(
+          JSON.stringify({
+            model: 'cheap/vision',
+            choices: [
+              {
+                message: {
+                  content: JSON.stringify({
+                    summary: 'Recovered full proof JSON on expanded retry budget.',
+                    meets_criteria: 'yes',
+                    confidence: 0.92,
+                  }),
+                },
+                finish_reason: 'stop',
+              },
+            ],
+            usage: { prompt_tokens: 105, completion_tokens: 45 },
+          }),
+          { status: 200, headers: { 'content-type': 'application/json' } },
+        );
+      },
+    });
+
+    const res = await client.generate({
+      model: 'cheap/vision',
+      schemaName: 'proof_assessment',
+      schema: AssessmentSchema,
+      prompt: 'Evaluate PDF',
+      maxOutputTokens: 350,
+    });
+
+    expect(calls).toHaveLength(2);
+    expect(Number(calls[1]!.max_tokens)).toBeGreaterThanOrEqual(4096);
+    expect(res.data.meets_criteria).toBe('yes');
+    expect(res.tokensIn).toBe(205);
+    expect(res.tokensOut).toBe(57);
   });
 });

@@ -123,6 +123,7 @@ export async function assessProof(deps: {
       systemInstruction,
       prompt,
       file: binaryFile,
+      maxOutputTokens: 4096,
     });
 
     return {

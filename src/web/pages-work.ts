@@ -199,7 +199,7 @@ export async function renderTaskDetailHtml(input: {
       </form>
     </div>
 
-    <div style="border-top:2px solid #000;padding-top:14px">
+    <div style="border-top:1px solid var(--line);padding-top:14px">
       <div style="display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap;margin-bottom:8px">
         <strong style="font-size:14px">Slack Proof &amp; AI Score (/100)</strong>
         ${
