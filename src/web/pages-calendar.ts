@@ -174,7 +174,7 @@ export async function renderCalendar(ctx: PageCtx): Promise<PageResult> {
 
   const unscheduledHtml =
     unscheduled.length > 0
-      ? `<section class="card">
+      ? `<section class="card card-asym">
           <div class="card-head"><h2>Unscheduled tasks (${unscheduled.length})</h2><span class="muted small">Click a task to assign a due date so it lands on the calendar.</span></div>
           <div class="chips">${unscheduled
             .map(
@@ -187,7 +187,7 @@ export async function renderCalendar(ctx: PageCtx): Promise<PageResult> {
 
   const quickAssignModal = `
   <dialog class="task-dialog" id="quick-assign-dialog">
-    <div class="dlg-head"><strong>Delegate task on date</strong><button type="button" class="btn quiet small" data-quick-close>&times; Close</button></div>
+    <div class="dlg-head"><div style="display:flex;align-items:center;gap:12px"><div class="browser-dots"><span class="b-dot b-red"></span><span class="b-dot b-yel"></span><span class="b-dot b-grn"></span></div><strong>DELEGATE TASK // CALENDAR</strong></div><button type="button" class="btn yellow small" data-quick-close>&times; Close</button></div>
     <form method="post" action="${basePath}/tasks/quick-create" class="dlg-body" data-busy>
       <label class="f">What needs to get done? (short requests are elaborated by AI if you check below, or type exact title)
         <input type="text" name="title" required maxlength="200" placeholder="e.g. Find sponsorship leads for FCB Academy UAE">
@@ -223,23 +223,29 @@ export async function renderCalendar(ctx: PageCtx): Promise<PageResult> {
       <button type="submit" class="btn secondary small">Apply</button>
     </form>
   </div>
-  <section class="card" style="padding:16px">
-    <div class="cal-head" style="margin-bottom:14px">
-      <div class="inline-form">
-        <a class="btn secondary small" href="${prevHref}">&larr; Prev</a>
-        <a class="btn secondary small" href="${commonParams({ month: todayIso.slice(0, 7), week: todayIso })}">Today</a>
-        <a class="btn secondary small" href="${nextHref}">Next &rarr;</a>
-        <h2 style="margin-left:6px">${escapeHtml(headingLabel)}</h2>
-      </div>
-      <div class="chips">
-        <a class="chip" href="${basePath}?tab=calendar&view=month${companyFilter ? `&company=${encodeURIComponent(companyFilter)}` : ''}"${view === 'month' ? ' aria-current="true"' : ''}>Month</a>
-        <a class="chip" href="${basePath}?tab=calendar&view=week${companyFilter ? `&company=${encodeURIComponent(companyFilter)}` : ''}"${view === 'week' ? ' aria-current="true"' : ''}>Week</a>
-        <button type="button" class="btn small" data-quick-date="${escapeHtml(todayIso)}">${icon('plus', 14)}<span>Delegate task</span></button>
-      </div>
+  <section class="browser-box">
+    <div class="browser-bar">
+      <div class="browser-dots"><span class="b-dot b-red"></span><span class="b-dot b-yel"></span><span class="b-dot b-grn"></span></div>
+      <span class="browser-title">DELEGATION CALENDAR // ${escapeHtml(view.toUpperCase())} VIEW</span>
     </div>
-    <div class="cal-grid">
-      ${DOW_LABELS.map((d) => `<div class="cal-dow">${d}</div>`).join('')}
-      ${cells.join('')}
+    <div style="padding:18px">
+      <div class="cal-head" style="margin-bottom:14px">
+        <div class="inline-form">
+          <a class="btn secondary small" href="${prevHref}">&larr; Prev</a>
+          <a class="btn yellow small" href="${commonParams({ month: todayIso.slice(0, 7), week: todayIso })}">Today</a>
+          <a class="btn secondary small" href="${nextHref}">Next &rarr;</a>
+          <h2 style="margin-left:6px">${escapeHtml(headingLabel)}</h2>
+        </div>
+        <div class="chips">
+          <a class="chip" href="${basePath}?tab=calendar&view=month${companyFilter ? `&company=${encodeURIComponent(companyFilter)}` : ''}"${view === 'month' ? ' aria-current="true"' : ''}>Month</a>
+          <a class="chip" href="${basePath}?tab=calendar&view=week${companyFilter ? `&company=${encodeURIComponent(companyFilter)}` : ''}"${view === 'week' ? ' aria-current="true"' : ''}>Week</a>
+          <button type="button" class="btn small" data-quick-date="${escapeHtml(todayIso)}">${icon('plus', 14)}<span>Delegate task</span></button>
+        </div>
+      </div>
+      <div class="cal-grid">
+        ${DOW_LABELS.map((d) => `<div class="cal-dow">${d}</div>`).join('')}
+        ${cells.join('')}
+      </div>
     </div>
   </section>
   ${unscheduledHtml}

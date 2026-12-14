@@ -4,7 +4,7 @@ import type { SqlExecutor } from '../db/pool.js';
 import type { PendingReviewItem } from '../db/repositories/proofs.js';
 import type { SocketHealthState } from '../slack/app.js';
 import type { SessionUser, TaskRecord } from '../types/domain.js';
-import { BRAND_MARK, CLIENT_JS, CSS, escapeHtml, icon, longDate } from './theme.js';
+import { BRAND_MARK, CLIENT_JS, CSS, escapeHtml, FONTS_HEAD, icon, longDate } from './theme.js';
 
 export type DashboardTab =
   | 'home'
@@ -200,7 +200,7 @@ function renderVoiceDock(openTasks: TaskRecord[]): string {
       <button type="submit" class="btn small">Send</button>
     </form>
   </section>
-  <dialog class="task-dialog" id="task-dialog"><div class="dlg-head"><strong>Task details</strong><button type="button" class="btn quiet small" data-dlg-close>&times; Close</button></div><div class="dlg-body" id="task-dialog-body"></div></dialog>`;
+  <dialog class="task-dialog" id="task-dialog"><div class="dlg-head"><div style="display:flex;align-items:center;gap:12px"><div class="browser-dots"><span class="b-dot b-red"></span><span class="b-dot b-yel"></span><span class="b-dot b-grn"></span></div><strong>TASK DETAILS // PROJECT PULSE</strong></div><button type="button" class="btn yellow small" data-dlg-close>&times; Close</button></div><div class="dlg-body" id="task-dialog-body"></div></dialog>`;
 }
 
 export function renderShell(input: {
@@ -244,6 +244,24 @@ export function renderShell(input: {
 
   const voiceDockHtml = renderVoiceDock(openTasks);
 
+  const topTabs: Array<{ tab: DashboardTab; label: string }> = [
+    { tab: 'home', label: 'Overview' },
+    { tab: 'calendar', label: 'Calendar' },
+    { tab: 'board', label: 'Tasks' },
+    { tab: 'recurring', label: 'Recurring' },
+    { tab: 'review', label: 'Review' },
+    { tab: 'people', label: 'Contacts' },
+    { tab: 'connect', label: 'Claude & Slack' },
+  ];
+  const topLinks = topTabs
+    .map((item) => {
+      const count = item.tab === 'review' && reviewCount > 0 ? reviewCount : 0;
+      return `<a class="top-link" href="${basePath}?tab=${item.tab}"${
+        tab === item.tab ? ' aria-current="page"' : ''
+      }>${item.label}${count ? `<span class="count" aria-label="${count} waiting">${count}</span>` : ''}</a>`;
+    })
+    .join('');
+
   return `<!doctype html>
 <html lang="en">
 <head>
@@ -252,14 +270,21 @@ export function renderShell(input: {
 <meta name="robots" content="noindex, nofollow">
 <meta name="color-scheme" content="light">
 <title>${escapeHtml(page.title)} · Project Pulse</title>
+${FONTS_HEAD}
 <style>${CSS}</style>
 </head>
 <body>
 <a class="skip" href="#main">Skip to content</a>
+<header class="topbar">
+  <a class="brand" href="${basePath}?tab=home">${BRAND_MARK}<span>Project Pulse</span></a>
+  <nav class="top-links" aria-label="Primary navigation">${topLinks}</nav>
+  <div class="top-actions">
+    <span class="pill" title="${escapeHtml(user.email)}">${escapeHtml(user.name)}</span>
+    <a class="btn small" href="${basePath}?tab=home#compose">${icon('plus', 14)}<span>New plan</span></a>
+  </div>
+</header>
 <div class="app">
   <aside class="side">
-    <a class="brand" href="${basePath}?tab=home">${BRAND_MARK}<span>Pulse</span></a>
-    <a class="btn" href="${basePath}?tab=home#compose">${icon('plus', 16)}<span>New plan</span></a>
     <nav class="side-nav" aria-label="Dashboard">${nav}</nav>
     <div class="side-foot">
       <div class="mode ${config.DRY_RUN || config.TEST_ONLY_USER_ID ? 'dry' : 'live'}"><span class="dot"></span>${modeLabel}</div>
@@ -267,7 +292,7 @@ export function renderShell(input: {
       <div style="margin-top:4px">${escapeHtml(longDate(todayIso))} · ${escapeHtml(config.TZ)}</div>
       <div class="user-foot">
         <span style="min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap" title="${escapeHtml(user.email)}">${escapeHtml(user.name)}</span>
-        <form method="post" action="/logout" style="margin:0"><button type="submit" class="btn quiet small" title="Sign out">${icon('logout', 14)}</button></form>
+        <form method="post" action="/logout" style="margin:0"><button type="submit" class="btn secondary small" title="Sign out">${icon('logout', 14)}</button></form>
       </div>
     </div>
   </aside>

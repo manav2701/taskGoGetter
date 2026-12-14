@@ -124,7 +124,8 @@ function sendHtml(
     [
       "default-src 'none'",
       `script-src 'self' ${nonce ? `'nonce-${nonce}'` : "'none'"}`,
-      "style-src 'unsafe-inline'",
+      "style-src 'unsafe-inline' https://api.fontshare.com",
+      "font-src https://cdn.fontshare.com https://api.fontshare.com",
       "img-src data: https:",
       "connect-src 'self' ws: wss:",
       "worker-src 'self'",

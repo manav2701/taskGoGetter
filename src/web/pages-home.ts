@@ -195,11 +195,16 @@ function renderComposer(ctx: PageCtx, people: PersonWithLoad[]): string {
   const ex1 = `${a} to find sponsorship contacts for FCB Academy UAE by Thursday, and ${b} to finalize the Esquire deck by Sunday.`;
   const ex2 = `Fracture launch audit: check all partner links and prepare Q1 checklist by next Tuesday.`;
   return `
-  <section class="card composer" id="compose">
+  <section class="browser-box composer" id="compose">
+    <div class="browser-bar">
+      <div class="browser-dots"><span class="b-dot b-red"></span><span class="b-dot b-yel"></span><span class="b-dot b-grn"></span></div>
+      <span class="browser-title">DELEGATE &amp; ELABORATE // SLACK LIST + VOICE</span>
+    </div>
     <form method="post" action="${basePath}/plan/draft" data-busy>
       <div class="composer-top">
         <div>
-          <h2>Delegate work</h2>
+          <span class="pill" style="margin-bottom:10px">NEW: AI TASK ELABORATOR + LIVE VOICE</span>
+          <h2>Delegate <span class="stroke-word">Work</span></h2>
           <p>Give a one-liner or full brief. Pulse automatically elaborates short requests into concrete deliverables, matches owners &amp; companies, and waits for your approval.</p>
         </div>
         <button type="button" class="btn secondary small" data-open-voice>${icon('mic', 15)}<span>Talk to Voice Agent</span></button>
@@ -251,24 +256,63 @@ export async function renderHome(ctx: PageCtx): Promise<PageResult> {
 
   const notice = renderNotice(query, ctx.config);
 
-  const stat = (label: string, value: number, sub: string, href: string, alert = false): string =>
-    `<a class="stat${alert && value > 0 ? ' alert' : ''}" href="${href}"><span class="label">${label}</span><span class="value">${value}</span><span class="sub">${sub}</span></a>`;
+  const flowStep = (
+    num: number,
+    label: string,
+    sub: string,
+    href: string,
+    ringClass: string,
+  ): string => `<a class="flow-step" href="${href}">
+    <div class="flow-circle ${ringClass}">${num}</div>
+    <div style="min-width:0">
+      <div style="font-family:var(--head);font-weight:800;font-size:15px">${label}</div>
+      <div style="font-size:12.5px;color:#b7c6c2;font-weight:600">${sub}</div>
+    </div>
+  </a>`;
 
-  const stats = `
-  <div class="stats">
-    ${stat('Open tasks', openTasks.length, 'across all 3 companies', `${basePath}?tab=board`)}
-    ${stat('Overdue', overdue.length, overdue.length ? 'past due date' : 'on track', `${basePath}?tab=board&filter=overdue`, true)}
-    ${stat('Waiting on you', reviewQueue.length, reviewQueue.length ? 'proofs to review' : 'none waiting', `${basePath}?tab=review`, true)}
-    ${stat('Blocked', blocked.length, blocked.length ? 'being checked on' : 'none stuck', `${basePath}?tab=board&filter=blocked`)}
+  const flowBar = `
+  <section class="flow-bar" aria-label="Task pipeline summary">
+    <div class="flow-grid">
+      ${flowStep(openTasks.length, 'Open tasks', 'across all 3 companies', `${basePath}?tab=board`, 'fc-sage')}
+      ${flowStep(overdue.length, 'Overdue', overdue.length ? 'past due date' : 'on track', `${basePath}?tab=board&filter=overdue`, 'fc-yellow')}
+      ${flowStep(reviewQueue.length, 'Waiting review', reviewQueue.length ? 'proofs to verify' : 'none waiting', `${basePath}?tab=review`, 'fc-white')}
+      ${flowStep(blocked.length, 'Blocked', blocked.length ? 'being followed up' : 'none stuck', `${basePath}?tab=board&filter=blocked`, 'fc-sage')}
+    </div>
+  </section>`;
+
+  const marquee = `
+  <div class="marquee-bar" aria-hidden="true">
+    <div class="marquee-track">
+      <span>FCB ACADEMY UAE</span><span>&#9889;</span>
+      <span>ESQUIRE</span><span>&#9889;</span>
+      <span>FRACTURE</span><span>&#9889;</span>
+      <span>SLACK LIST SYNC</span><span>&#9889;</span>
+      <span>CLAUDE MCP SERVER</span><span>&#9889;</span>
+      <span>GEMINI LIVE VOICE AGENT</span><span>&#9889;</span>
+      <span>FCB ACADEMY UAE</span><span>&#9889;</span>
+      <span>ESQUIRE</span><span>&#9889;</span>
+      <span>FRACTURE</span><span>&#9889;</span>
+      <span>SLACK LIST SYNC</span><span>&#9889;</span>
+      <span>CLAUDE MCP SERVER</span><span>&#9889;</span>
+      <span>GEMINI LIVE VOICE AGENT</span><span>&#9889;</span>
+    </div>
   </div>`;
+
+  const bentoTone = (co: string): string =>
+    co === 'FCB Academy UAE' ? 'b-sage' : co === 'Esquire' ? 'b-yellow' : 'b-dark';
 
   const companyCards = COMPANIES.map((co) => {
     const coTasks = openTasks.filter((t) => t.company === co);
     const coOverdue = coTasks.filter((t) => t.dueDate && t.dueDate < todayIso).length;
-    return `<a class="stat" href="${basePath}?tab=calendar&company=${encodeURIComponent(co)}">
-      <span class="label">${companyBadge(co)}</span>
-      <span class="value">${coTasks.length}</span>
-      <span class="sub">${coOverdue > 0 ? `<span class="tone-overdue">${coOverdue} overdue</span>` : 'on schedule'} · View calendar</span>
+    const tone = bentoTone(co);
+    return `<a class="bento-card ${tone}" href="${basePath}?tab=calendar&company=${encodeURIComponent(co)}">
+      <div><span class="pill">${escapeHtml(co.toUpperCase())}</span></div>
+      <div class="bento-val num">${coTasks.length}</div>
+      <div style="font-size:13.5px;font-weight:700">${
+        coOverdue > 0
+          ? `<span class="tone-overdue">${coOverdue} overdue</span> · View calendar &rarr;`
+          : 'On schedule · View calendar &rarr;'
+      }</div>
     </a>`;
   }).join('');
 
@@ -312,11 +356,12 @@ export async function renderHome(ctx: PageCtx): Promise<PageResult> {
   const body = `
   ${notice}
   ${compose}
-  ${stats}
-  <div class="stats">${companyCards}</div>
+  ${flowBar}
+  ${marquee}
+  <section class="bento-3" aria-label="Companies umbrella">${companyCards}</section>
   <div class="cols">
-    <section class="card"><div class="card-head"><h2>Needs your attention</h2></div>${attentionHtml}</section>
-    <section class="card"><div class="card-head"><h2>Recent delegations</h2></div>${recentHtml}</section>
+    <section class="card card-asym"><div class="card-head"><h2>Needs your attention</h2></div>${attentionHtml}</section>
+    <section class="card card-sage card-asym"><div class="card-head"><h2>Recent delegations</h2></div>${recentHtml}</section>
   </div>`;
 
   return {

@@ -511,20 +511,26 @@ export async function renderRecurring(ctx: PageCtx): Promise<PageResult> {
     subtitle: 'Automated schedules that recreate tasks in Slack Lists before they are due',
     body: `
     ${renderNotice(query, ctx.config)}
-    <section class="card">
-      <div class="card-head"><h2>Create recurring rule</h2></div>
-      <form method="post" action="${basePath}/recurring/create" style="display:grid;gap:12px">
-        <div class="dlg-grid">
-          <label class="f">Title<input type="text" name="title" required placeholder="e.g. Weekly sponsor outreach report"></label>
-          <label class="f">Company<select name="company"><option value="">General</option>${companyOpts}</select></label>
-          <label class="f">Owner<select name="ownerSlackId"><option value="">Unassigned</option>${ownerOpts}</select></label>
-          <label class="f">Priority<select name="priority"><option value="normal">Normal</option><option value="high">High</option><option value="urgent">Urgent</option><option value="low">Low</option></select></label>
-          <label class="f">Cadence<select name="cadence"><option value="weekly">Weekly</option><option value="daily_workdays">Daily (Sun–Thu)</option><option value="monthly">Monthly</option></select></label>
-          <label class="f">Day (0=Sun..6=Sat or 1..31)<input type="number" name="dayNum" min="0" max="31" value="0"></label>
-        </div>
-        <label class="f">Done when<input type="text" name="doneWhen" required placeholder="Link to the weekly report in Drive"></label>
-        <div><button type="submit" class="btn small">Add Recurring Rule</button></div>
-      </form>
+    <section class="browser-box">
+      <div class="browser-bar">
+        <div class="browser-dots"><span class="b-dot b-red"></span><span class="b-dot b-yel"></span><span class="b-dot b-grn"></span></div>
+        <span class="browser-title">RECURRING ENGINE // SLACK LIST SCHEDULES</span>
+      </div>
+      <div style="padding:20px">
+        <div class="card-head"><h2>Create recurring rule</h2></div>
+        <form method="post" action="${basePath}/recurring/create" style="display:grid;gap:12px">
+          <div class="dlg-grid">
+            <label class="f">Title<input type="text" name="title" required placeholder="e.g. Weekly sponsor outreach report"></label>
+            <label class="f">Company<select name="company"><option value="">General</option>${companyOpts}</select></label>
+            <label class="f">Owner<select name="ownerSlackId"><option value="">Unassigned</option>${ownerOpts}</select></label>
+            <label class="f">Priority<select name="priority"><option value="normal">Normal</option><option value="high">High</option><option value="urgent">Urgent</option><option value="low">Low</option></select></label>
+            <label class="f">Cadence<select name="cadence"><option value="weekly">Weekly</option><option value="daily_workdays">Daily (Sun–Thu)</option><option value="monthly">Monthly</option></select></label>
+            <label class="f">Day (0=Sun..6=Sat or 1..31)<input type="number" name="dayNum" min="0" max="31" value="0"></label>
+          </div>
+          <label class="f">Done when<input type="text" name="doneWhen" required placeholder="Link to the weekly report in Drive"></label>
+          <div><button type="submit" class="btn small">Add Recurring Rule</button></div>
+        </form>
+      </div>
     </section>
     <section class="card">
       <div class="table-wrap"><table class="stack">
@@ -554,7 +560,7 @@ export async function renderReview(ctx: PageCtx): Promise<PageResult> {
                   : 'Self-declared, with nothing attached';
             const conf = item.confidence !== null ? `${Math.round(item.confidence * 100)}% sure` : 'No score';
             return `
-          <article class="card">
+          <article class="card card-asym">
             <div class="card-head">
               <div>
                 <h2>${escapeHtml(item.taskTitle)}</h2>

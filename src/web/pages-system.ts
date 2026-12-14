@@ -154,7 +154,7 @@ export async function renderPeople(ctx: PageCtx): Promise<PageResult> {
       </table></div>
     </section>
     <div class="cols">
-      <section class="card">
+      <section class="card card-sage card-asym">
         <div class="card-head"><h2>Add Business Contact</h2></div>
         <form method="post" action="${basePath}/contacts/save" style="display:flex;flex-direction:column;gap:10px">
           <label class="f">Name<input type="text" name="name" required placeholder="Full name"></label>
@@ -174,7 +174,7 @@ export async function renderPeople(ctx: PageCtx): Promise<PageResult> {
           <div><button type="submit" class="btn small">Save Contact</button></div>
         </form>
       </section>
-      <section class="card">
+      <section class="card card-yellow card-asym">
         <div class="card-head"><h2>Bulk Paste Contacts</h2></div>
         <form method="post" action="${basePath}/contacts/import" style="display:flex;flex-direction:column;gap:10px">
           <label class="f">Paste lines (<code>Name, Email, Role, Companies</code>)
@@ -183,7 +183,7 @@ export async function renderPeople(ctx: PageCtx): Promise<PageResult> {
           <label class="f">Default company (if omitted on a line)
             <select name="defaultCompany"><option value="">None</option>${COMPANIES.map((c) => `<option value="${escapeHtml(c)}">${escapeHtml(c)}</option>`).join('')}</select>
           </label>
-          <div><button type="submit" class="btn secondary small">Import Contacts</button></div>
+          <div><button type="submit" class="btn small">Import Contacts</button></div>
         </form>
       </section>
     </div>
@@ -237,8 +237,8 @@ export async function renderConnect(ctx: PageCtx): Promise<PageResult> {
         : ''
     }
     <div class="cols">
-      <section class="card">
-        <div class="card-head"><h2>Claude.ai &amp; Claude Desktop (No Coding)</h2><span class="pill pill-green">Easiest</span></div>
+      <section class="card card-yellow card-asym">
+        <div class="card-head"><h2>Claude.ai &amp; Claude Desktop (No Coding)</h2><span class="pill">Easiest</span></div>
         <p class="small">Non-technical team members can connect Claude directly using your Google Workspace sign-in:</p>
         <ol class="small" style="padding-left:18px;display:flex;flex-direction:column;gap:6px">
           <li>Open <strong>Claude.ai</strong> or <strong>Claude Desktop</strong> &rarr; <strong>Settings &rarr; Connectors</strong>.</li>
@@ -248,17 +248,17 @@ export async function renderConnect(ctx: PageCtx): Promise<PageResult> {
           <code style="flex:1;padding:8px">${escapeHtml(mcpUrl)}</code>
           <button type="button" class="btn small" data-copy="${escapeHtml(mcpUrl)}">Copy URL</button>
         </div>
-        <p class="small muted" style="margin:0">Click <strong>Connect</strong> and sign in with your Google account (<code>${config.allowedEmailDomains.map((d) => `@${escapeHtml(d)}`).join(', ')}</code>). Pulse automatically enforces the same domain allowlist.</p>
+        <p class="small" style="margin:0">Click <strong>Connect</strong> and sign in with your Google account (<code>${config.allowedEmailDomains.map((d) => `@${escapeHtml(d)}`).join(', ')}</code>). Pulse automatically enforces the same domain allowlist.</p>
       </section>
-      <section class="card">
+      <section class="card card-sage card-asym">
         <div class="card-head"><h2>Claude Code CLI</h2></div>
         <p class="small">Run this one-line command to add Project Pulse to Claude Code (opens Google sign-in automatically on first use):</p>
         <pre class="codebox">claude mcp add --transport http pulse ${escapeHtml(mcpUrl)}</pre>
         <div style="margin-top:10px">
           <button type="button" class="btn secondary small" data-copy="claude mcp add --transport http pulse ${escapeHtml(mcpUrl)}">Copy command</button>
         </div>
-        <h3 style="font-size:14.5px;margin:18px 0 6px">In-Slack AI Assistant</h3>
-        <p class="small muted" style="margin:0">Anyone in Slack can DM the <strong>@pulse</strong> bot directly or mention <code>@pulse</code> in a channel in plain English (e.g. <em>"What's due for FCB Academy this week?"</em> or <em>"Remind Omar about the Esquire deck"</em>).</p>
+        <h3 style="font-size:15px;margin:18px 0 6px">In-Slack AI Assistant</h3>
+        <p class="small" style="margin:0">Anyone in Slack can DM the <strong>@pulse</strong> bot directly or mention <code>@pulse</code> in a channel in plain English (e.g. <em>"What's due for FCB Academy this week?"</em> or <em>"Remind Omar about the Esquire deck"</em>).</p>
       </section>
     </div>
     <section class="card">
@@ -317,7 +317,7 @@ export async function renderHealth(ctx: PageCtx): Promise<PageResult> {
       ${stat('Errors, 24h', String(errors24h), `Slack ${ctx.socketHealth?.connected ? 'connected' : 'disconnected'} · ${ctx.socketHealth?.reconnectCount ?? 0} reconnects`, errors24h > 0)}
       ${stat('AI spend this month', `$${monthlyAi.estimatedCostUsd.toFixed(4)}`, `${monthlyAi.tokensIn.toLocaleString('en-US')} in · ${monthlyAi.tokensOut.toLocaleString('en-US')} out`)}
     </div>
-    <section class="card">
+    <section class="card card-sage">
       <div class="card-head"><h2>Deployment &amp; Security</h2></div>
       <p class="small" style="margin:0">Keep-alive monitor endpoint: <code>GET /ping</code> or <code>HEAD /ping</code> (2 bytes, no DB dependency). Authorized Google SSO domains: ${config.allowedEmailDomains.map((d) => `<code>@${escapeHtml(d)}</code>`).join(' ')}</p>
     </section>
@@ -392,7 +392,7 @@ export async function renderAi(ctx: PageCtx): Promise<PageResult> {
     title: 'AI models',
     subtitle: 'Configure models for task elaboration, proof verification, and two-way Gemini Live voice',
     body: `
-    <section class="card">
+    <section class="card card-yellow">
       <div class="card-head">
         <h2>Two-Way Live Voice Agent</h2>
         <span class="pill ${config.GEMINI_API_KEY ? 'pill-green' : 'pill-amber'}">${config.GEMINI_API_KEY ? 'Ready' : 'Needs GEMINI_API_KEY'}</span>
