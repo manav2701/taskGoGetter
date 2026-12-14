@@ -609,13 +609,13 @@ export async function renderBoard(ctx: PageCtx): Promise<PageResult> {
   <div class="toolbar">
     <div class="chips">${companyChips}</div>
     <div class="chips">
-      <a class="chip" href="${boardLink({ view: 'list' })}"${view === 'list' ? ' aria-current="true"' : ''}>List</a>
-      <a class="chip" href="${boardLink({ view: 'kanban' })}"${view === 'kanban' ? ' aria-current="true"' : ''}>Kanban</a>
+      <a class="chip" href="${boardLink({ view: 'list' })}"${view === 'list' ? ' aria-current="true"' : ''}>${icon('list', 14)}<span>List</span></a>
+      <a class="chip" href="${boardLink({ view: 'kanban' })}"${view === 'kanban' ? ' aria-current="true"' : ''}>${icon('columns', 14)}<span>Kanban</span></a>
       ${
         view === 'list'
-          ? `<a class="chip" href="${boardLink({ group: 'owner' })}"${groupBy === 'owner' ? ' aria-current="true"' : ''}>By Owner</a>
-             <a class="chip" href="${boardLink({ group: 'company' })}"${groupBy === 'company' ? ' aria-current="true"' : ''}>By Company</a>
-             <a class="chip" href="${boardLink({ group: 'status' })}"${groupBy === 'status' ? ' aria-current="true"' : ''}>By Status</a>`
+          ? `<a class="chip" href="${boardLink({ group: 'owner' })}"${groupBy === 'owner' ? ' aria-current="true"' : ''}>${icon('user', 14)}<span>By Owner</span></a>
+             <a class="chip" href="${boardLink({ group: 'company' })}"${groupBy === 'company' ? ' aria-current="true"' : ''}>${icon('building', 14)}<span>By Company</span></a>
+             <a class="chip" href="${boardLink({ group: 'status' })}"${groupBy === 'status' ? ' aria-current="true"' : ''}>${icon('flag', 14)}<span>By Status</span></a>`
           : ''
       }
     </div>
@@ -629,7 +629,7 @@ export async function renderBoard(ctx: PageCtx): Promise<PageResult> {
       <input type="hidden" name="filter" value="${filter}">
       <input type="hidden" name="company" value="${escapeHtml(companyFilter)}">
       <input type="text" name="q" value="${escapeHtml(searchQuery)}" placeholder="Search tasks…">
-      <button type="submit" class="btn secondary small">Search</button>
+      <button type="submit" class="btn secondary small">${icon('search', 14)}<span>Search</span></button>
     </form>
   </div>`;
 
