@@ -1,6 +1,6 @@
 import crypto from 'node:crypto';
 import type { AiRouter } from '../ai/router.js';
-import { assessProof } from '../ai/verify-proof.js';
+import { assessProof, computeScoreOutOf100 } from '../ai/verify-proof.js';
 import type { AppConfig } from '../config/env.js';
 import type { SqlExecutor } from '../db/pool.js';
 import { insertProof } from '../db/repositories/proofs.js';
@@ -38,11 +38,14 @@ export interface ProofSubmissionInput {
   dmChannelId?: string | null;
   dmMessageTs?: string | null;
   skipAckDm?: boolean;
+  /** When scanning an attachment on a task already marked Done in Slack List, keep Done status even if score < 80 while still alerting manager. */
+  preserveDoneStatus?: boolean;
 }
 
 export interface ProofPipelineResult {
   proofId: number;
   outcome: VerdictOutcome;
+  aiScore: number;
   summary: string;
   reasoning?: string;
   missing?: string | null;
@@ -75,14 +78,15 @@ export class ProofPipeline {
     const webFiles = input.webFiles ?? [];
     const fileIds = files.map((f) => f.id);
 
-    // 1. Update Slack List status -> Submitted, write attachment file IDs & proof link immediately
+    const shouldKeepDone = Boolean(input.preserveDoneStatus && task.status === 'Done');
+    // 1. Update Slack List status -> Submitted (unless already Done & preserved), write attachment file IDs & proof link immediately
     await listRepo.updateTaskCells(input.listId, input.taskId, {
-      status: 'Submitted',
+      ...(shouldKeepDone ? {} : { status: 'Submitted' as const }),
       ...(fileIds.length > 0 ? { attachmentFileIds: fileIds } : {}),
       ...(cleanUrl ? { proofLink: cleanUrl } : {}),
     });
     await updateTaskLocalFields(db, input.taskId, {
-      status: 'Submitted',
+      ...(shouldKeepDone ? {} : { status: 'Submitted' as const }),
       ...(fileIds.length > 0 ? { proofFileIds: fileIds } : {}),
       ...(cleanUrl ? { proofLink: cleanUrl } : {}),
     });
@@ -201,6 +205,7 @@ export class ProofPipeline {
         return {
           proofId: primaryProof.id,
           outcome: 'approved',
+          aiScore: 100,
           summary: mech.summary,
           reasoning: mech.reasoning,
           confidence: 1,
@@ -226,6 +231,7 @@ export class ProofPipeline {
         return {
           proofId: primaryProof.id,
           outcome: 'unverified',
+          aiScore: 0,
           summary: mech.summary,
           reasoning: mech.reasoning,
           missing: 'Manual manager verification required.',
@@ -265,6 +271,7 @@ export class ProofPipeline {
       return {
         proofId: primaryProof.id,
         outcome: 'unverified',
+        aiScore: 0,
         summary,
         missing: 'Link or file attachment',
         confidence: 0,
@@ -295,6 +302,7 @@ export class ProofPipeline {
       return {
         proofId: primaryProof.id,
         outcome: 'unverified',
+        aiScore: 0,
         summary,
         missing: 'AI verification unavailable.',
         confidence: 0,
@@ -326,6 +334,7 @@ export class ProofPipeline {
       for (let idx = 0; idx < passes.length; idx += 1) {
         const pass = passes[idx]!;
         const isFinalPass = idx === passes.length - 1;
+        const passScore = computeScoreOutOf100(pass.assessment.score, pass.assessment.confidence);
 
         if (!isFinalPass) {
           await appendVerdict(db, {
@@ -335,9 +344,10 @@ export class ProofPipeline {
             outcome: 'needs_review',
             meetsCriteria: pass.assessment.meets_criteria,
             confidence: pass.assessment.confidence,
+            aiScore: passScore,
             model: pass.model,
             summary: pass.assessment.summary,
-            reasoning: `Initial pass on ${pass.model} returned low confidence (${pass.assessment.confidence}); escalated to the configured capable model.`,
+            reasoning: `Initial pass on ${pass.model} scored ${passScore}/100 (confidence ${pass.assessment.confidence}); escalated to the configured capable model.`,
             missing: pass.assessment.missing || null,
             tokensIn: pass.tokensIn,
             tokensOut: pass.tokensOut,
@@ -347,15 +357,16 @@ export class ProofPipeline {
         }
 
         const { assessment } = pass;
-        if (assessment.meets_criteria === 'yes' && assessment.confidence >= 0.8) {
+        if (assessment.meets_criteria === 'yes' && passScore >= 80 && assessment.confidence >= 0.8) {
           await this.autoCloseTask({
             task,
             proofId: primaryProof.id,
             tier: 'assisted',
             summary: assessment.summary,
-            reasoning: assessment.evidence || 'Meets criteria with high confidence.',
+            reasoning: assessment.evidence || 'Meets criteria cleanly.',
             meetsCriteria: 'yes',
             confidence: assessment.confidence,
+            aiScore: passScore,
             model: pass.model,
             tokensIn: pass.tokensIn,
             tokensOut: pass.tokensOut,
@@ -367,6 +378,7 @@ export class ProofPipeline {
           return {
             proofId: primaryProof.id,
             outcome: 'approved',
+            aiScore: passScore,
             summary: assessment.summary,
             reasoning: assessment.evidence,
             confidence: assessment.confidence,
@@ -384,6 +396,7 @@ export class ProofPipeline {
           outcome,
           meetsCriteria: assessment.meets_criteria,
           confidence: assessment.confidence,
+          aiScore: passScore,
           model: pass.model,
           summary: assessment.summary,
           reasoning: assessment.evidence || 'Escalated for human review.',
@@ -400,6 +413,7 @@ export class ProofPipeline {
         return {
           proofId: primaryProof.id,
           outcome,
+          aiScore: passScore,
           summary: assessment.summary,
           reasoning: assessment.evidence,
           missing: assessment.missing || null,
@@ -422,6 +436,7 @@ export class ProofPipeline {
         outcome: 'unverified',
         meetsCriteria: 'cannot_tell',
         confidence: 0,
+        aiScore: 0,
         summary: fallbackSummary,
         reasoning: `AI error: ${msg}`,
         evidence: primaryFile?.filename ?? cleanUrl ?? cleanNote ?? 'Submitted',
@@ -433,6 +448,7 @@ export class ProofPipeline {
       return {
         proofId: primaryProof.id,
         outcome: 'unverified',
+        aiScore: 0,
         summary: fallbackSummary,
         missing: 'Manual review required.',
         confidence: 0,
@@ -450,6 +466,7 @@ export class ProofPipeline {
     reasoning: string;
     meetsCriteria?: 'yes';
     confidence?: number;
+    aiScore?: number;
     model?: string;
     tokensIn?: number;
     tokensOut?: number;
@@ -459,6 +476,7 @@ export class ProofPipeline {
     dmMessageTs?: string | null;
   }): Promise<void> {
     const { config, db, slack, listRepo } = this.deps;
+    const score = computeScoreOutOf100(input.aiScore, input.confidence ?? 1.0);
 
     await listRepo.updateTaskCells(input.task.slackListId, input.task.slackItemId, {
       status: 'Done',
@@ -472,6 +490,7 @@ export class ProofPipeline {
       outcome: 'approved',
       meetsCriteria: input.meetsCriteria ?? 'yes',
       confidence: input.confidence ?? 1.0,
+      aiScore: score,
       model: input.model ?? null,
       summary: input.summary,
       reasoning: input.reasoning,
@@ -487,7 +506,7 @@ export class ProofPipeline {
     await slack.postMessage({
       kind: 'dm',
       userId: config.PULSE_MANAGER_ID,
-      text: `:white_check_mark: *Auto-closed:* ${input.task.title} (${submitterLabel})\n${input.summary}`,
+      text: `:white_check_mark: *Auto-closed (AI Score: ${score} / 100):* ${input.task.title} (${submitterLabel})\n${input.summary}`,
       contextLabel: `auto_close_manager:${input.task.slackItemId}`,
     });
 
@@ -496,7 +515,7 @@ export class ProofPipeline {
         kind: 'thread',
         channelId: input.dmChannelId,
         threadTs: input.dmMessageTs ?? undefined,
-        text: `:white_check_mark: Marked *Done* — ${input.summary}`,
+        text: `:white_check_mark: Marked *Done* (AI Score: *${score} / 100*) — ${input.summary}`,
         contextLabel: `auto_close_owner:${input.task.slackItemId}`,
       });
     }
@@ -509,6 +528,7 @@ export class ProofPipeline {
     outcome: 'needs_review' | 'unverified';
     meetsCriteria: 'yes' | 'partially' | 'no' | 'cannot_tell';
     confidence: number;
+    aiScore?: number;
     model?: string;
     summary: string;
     reasoning: string;
@@ -521,6 +541,7 @@ export class ProofPipeline {
     proofUrl: string | null;
     slackFilePermalink: string | null;
   }): Promise<void> {
+    const score = computeScoreOutOf100(input.aiScore, input.confidence);
     await appendVerdict(this.deps.db, {
       proofId: input.proofId,
       taskId: input.task.slackItemId,
@@ -528,6 +549,7 @@ export class ProofPipeline {
       outcome: input.outcome,
       meetsCriteria: input.meetsCriteria,
       confidence: input.confidence,
+      aiScore: score,
       model: input.model ?? null,
       summary: input.summary,
       reasoning: input.reasoning,
@@ -537,7 +559,7 @@ export class ProofPipeline {
       estimatedCostUsd: input.estimatedCostUsd ?? 0,
     });
 
-    await this.notifyManagerForReview(input);
+    await this.notifyManagerForReview({ ...input, aiScore: score });
   }
 
   private async notifyManagerForReview(input: {
@@ -547,20 +569,23 @@ export class ProofPipeline {
     summary: string;
     meetsCriteria: string;
     confidence: number;
+    aiScore?: number | null;
     evidence: string;
     missing: string;
     proofUrl: string | null;
     slackFilePermalink: string | null;
   }): Promise<void> {
     const dashboardUrl = createSignedDashboardUrl(this.deps.config);
+    const score = computeScoreOutOf100(input.aiScore, input.confidence);
     const blocks = buildManagerReviewBlocks({
       ...input,
+      aiScore: score,
       dashboardUrl,
     });
     await this.deps.slack.postMessage({
       kind: 'dm',
       userId: this.deps.config.PULSE_MANAGER_ID,
-      text: `Proof review needed: ${input.task.title} — ${input.summary}`,
+      text: `Proof review needed (AI Score: ${score} / 100): ${input.task.title} — ${input.summary}`,
       blocks,
       contextLabel: `review_queue:${input.task.slackItemId}`,
     });

@@ -42,6 +42,7 @@ import { addTaskComment, getTaskById, updateTaskLocalFields } from '../db/reposi
 import { getLatestSweepRun, recordAppEvent } from '../db/repositories/telemetry.js';
 import { recordAiUsage } from '../db/repositories/usage.js';
 import { getLocalParts, isValidIsoDate } from '../engine/dates.js';
+import type { TaskSweeper } from '../engine/sweeper.js';
 import { handleMcpOAuthRoutes } from '../mcp/oauth.js';
 import { handleMcpHttp } from '../mcp/server.js';
 import {
@@ -226,6 +227,7 @@ export interface HttpHandlerDeps {
   slack: PulseSlackClient;
   listRepo: SlackListRepo;
   ai?: AiRouter;
+  sweeper?: TaskSweeper;
   proofPipeline?: ProofPipeline;
   socketHealth?: SocketHealthState;
   fetchImpl?: typeof fetch;
@@ -727,6 +729,7 @@ export function createHttpHandler(deps: HttpHandlerDeps) {
             draftId,
             rows: plan.rows,
             actorId,
+            managerId: config.PULSE_MANAGER_ID,
           });
           if (result.alreadyAssigned) {
             redirect(res, `${basePath}?tab=home&notice=gone`);
@@ -860,6 +863,7 @@ export function createHttpHandler(deps: HttpHandlerDeps) {
               },
             ],
             actorId,
+            managerId: config.PULSE_MANAGER_ID,
             contextTag: `calendar_create:${Date.now()}`,
           });
           redirect(res, `${basePath}?tab=calendar&notice=assigned&n=${resCreate.created.length}`);
@@ -989,6 +993,47 @@ export function createHttpHandler(deps: HttpHandlerDeps) {
           }
           const sep = back.includes('?') ? '&' : '?';
           redirect(res, `${back}${sep}notice=reminded`);
+          return;
+        }
+
+        if (method === 'POST' && subPath === '/tasks/sync-list') {
+          const back = safeBackPath(url.searchParams.get('back'), `${basePath}?tab=board`);
+          if (deps.sweeper) {
+            const syncRes = await deps.sweeper.syncListAndCheckSlackProofs();
+            const sep = back.includes('?') ? '&' : '?';
+            redirect(res, `${back}${sep}notice=list_synced&n=${syncRes.proofsChecked}`);
+          } else {
+            const sep = back.includes('?') ? '&' : '?';
+            redirect(res, `${back}${sep}notice=list_synced&n=0`);
+          }
+          return;
+        }
+
+        if (method === 'POST' && subPath === '/tasks/check-slack-proof') {
+          const form = await readFormBody(req);
+          const taskId = form.get('taskId')?.trim() ?? '';
+          const back = safeBackPath(form.get('back'), `${basePath}?tab=board`);
+          const task = taskId ? await getTaskById(db, taskId) : null;
+          if (
+            task &&
+            deps.proofPipeline &&
+            ((task.proofFileIds?.length ?? 0) > 0 || Boolean(task.proofLink))
+          ) {
+            await deps.proofPipeline.processSubmission({
+              taskId: task.slackItemId,
+              listId: task.slackListId,
+              submittedBy: task.ownerSlackId ?? config.PULSE_MANAGER_ID,
+              files: (task.proofFileIds ?? []).map((id) => ({ id })),
+              url: task.proofLink,
+              note: 'Re-checked from Slack List attachment',
+              skipAckDm: true,
+              preserveDoneStatus: task.status === 'Done',
+            });
+            const sep = back.includes('?') ? '&' : '?';
+            redirect(res, `${back}${sep}notice=proof_ok`);
+            return;
+          }
+          redirect(res, back);
           return;
         }
 

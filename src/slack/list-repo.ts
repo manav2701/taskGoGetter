@@ -131,14 +131,19 @@ function extractProofLink(field: RawSlackField | undefined): string | null {
 }
 
 function extractAttachmentIds(field: RawSlackField | undefined): string[] {
-  if (!field || !Array.isArray(field.attachment)) return [];
+  if (!field) return [];
+  const rawList: Array<string | { id?: string; file_id?: string; file?: { id?: string } }> = [];
+  if (Array.isArray(field.attachment)) rawList.push(...field.attachment);
+  const filesArr = (field as { files?: unknown }).files;
+  if (Array.isArray(filesArr)) rawList.push(...filesArr);
+
   const ids: string[] = [];
-  for (const item of field.attachment) {
-    if (typeof item === 'string') {
-      ids.push(item);
+  for (const item of rawList) {
+    if (typeof item === 'string' && item.trim()) {
+      ids.push(item.trim());
     } else if (item && typeof item === 'object') {
-      const id = item.file_id ?? item.id;
-      if (typeof id === 'string') ids.push(id);
+      const id = item.file_id ?? item.id ?? item.file?.id;
+      if (typeof id === 'string' && id.trim()) ids.push(id.trim());
     }
   }
   return ids;
@@ -167,12 +172,31 @@ export function parseSlackListItem(
   const dueDate = extractDateString(fieldByCol.get(schema.dueColId));
   const status = extractSelectStatus(fieldByCol.get(schema.statusColId), schema);
   const doneWhenRaw = extractRichTextString(fieldByCol.get(schema.doneWhenColId));
-  const proofFileIds = schema.proofColId
-    ? extractAttachmentIds(fieldByCol.get(schema.proofColId))
-    : [];
-  const proofLink = schema.proofLinkColId
+
+  // Collect attachments from primary proof column PLUS any other attachment field on the row
+  // so files attached directly anywhere on a Slack List row are always discovered.
+  const attachmentSet = new Set<string>(
+    schema.proofColId ? extractAttachmentIds(fieldByCol.get(schema.proofColId)) : [],
+  );
+  for (const f of item.fields ?? []) {
+    for (const id of extractAttachmentIds(f)) {
+      attachmentSet.add(id);
+    }
+  }
+  const proofFileIds = Array.from(attachmentSet);
+
+  let proofLink = schema.proofLinkColId
     ? extractProofLink(fieldByCol.get(schema.proofLinkColId))
     : null;
+  if (!proofLink) {
+    for (const f of item.fields ?? []) {
+      const link = extractProofLink(f);
+      if (link) {
+        proofLink = link;
+        break;
+      }
+    }
+  }
 
   let company: string | null | undefined = undefined;
   if (schema.companyColId) {

@@ -168,12 +168,13 @@ export function buildListSchemaMap(listId: string, rawColumns: SchemaColumnInfo[
     ['Done when', 'Definition of done', 'Acceptance criteria', 'Criteria'],
     ['text', 'rich_text'],
   );
-  const proofCol = findColumn(rawColumns, ['Proof', 'Attachments', 'Attachment', 'Files'], [
-    'attachment',
-  ]);
-  const proofLinkCol = findColumn(rawColumns, ['Proof link', 'Link', 'URL', 'Proof URL'], [
-    'link',
-  ]);
+  const proofCol =
+    findColumn(rawColumns, ['Proof', 'Attachments', 'Attachment', 'Files', 'Deliverable', 'Work'], [
+      'attachment',
+    ]) ?? rawColumns.find((c) => c.type === 'attachment' || c.type === 'file');
+  const proofLinkCol =
+    findColumn(rawColumns, ['Proof link', 'Link', 'URL', 'Proof URL'], ['link']) ??
+    rawColumns.find((c) => c.type === 'link');
   const companyCol = findColumn(rawColumns, ['Company', 'Entity', 'Brand', 'Client'], ['select']);
   const priorityCol = findColumn(rawColumns, ['Priority', 'Urgency'], ['select']);
 

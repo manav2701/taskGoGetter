@@ -152,6 +152,7 @@ export async function createAndNotifyTasks(deps: {
   listId: string;
   rows: ValidatedPlanRow[];
   actorId: string;
+  managerId?: string | null;
   contextTag: string;
   notifyOwners?: boolean;
 }): Promise<{ created: CreatedTask[]; failed: Array<{ title: string; error: string }>; ownersNotified: number }> {
@@ -247,7 +248,7 @@ export async function createAndNotifyTasks(deps: {
           text:
             `<@${actorId}> assigned you ${tasks.length === 1 ? 'a new task' : `${tasks.length} new tasks`}:\n` +
             `${lines}\n\n` +
-            `When finished, click *Mark done* on reminders or attach a link/file/screenshot in the Pulse dashboard.`,
+            `When finished, upload your proof directly in Slack (attach a file/PDF or link to the Slack List row, or click *Mark done* in reminders) for AI scoring.`,
           contextLabel: contextTag,
         });
         ownersNotified += 1;
@@ -260,6 +261,23 @@ export async function createAndNotifyTasks(deps: {
           }`,
         });
       }
+    }
+
+    if (deps.managerId) {
+      const digest = created
+        .map(
+          (t) =>
+            `• ${t.company ? `[${t.company}] ` : ''}*${t.title}* -> <@${t.ownerSlackId}> (due ${t.dueDate})`,
+        )
+        .join('\n');
+      await slack
+        .postMessage({
+          kind: 'dm',
+          userId: deps.managerId,
+          text: `:inbox_tray: *${created.length} task${created.length === 1 ? '' : 's'} delegated* (by <@${actorId}>):\n${digest}`,
+          contextLabel: `${contextTag}:manager_digest`,
+        })
+        .catch(() => undefined);
     }
   }
 
@@ -278,6 +296,7 @@ export async function assignDraftTasks(deps: {
     }
   >;
   actorId: string;
+  managerId?: string | null;
   notifyOwners?: boolean;
 }): Promise<AssignResult> {
   const { db, slack, listRepo, draftId, rows, actorId } = deps;
@@ -318,6 +337,7 @@ export async function assignDraftTasks(deps: {
     listId: draft.listId,
     rows: normalizedRows,
     actorId,
+    managerId: deps.managerId,
     contextTag: `assigned:${draftId}`,
     notifyOwners: deps.notifyOwners,
   });

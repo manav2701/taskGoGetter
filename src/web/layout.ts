@@ -79,7 +79,10 @@ export function renderNotice(query: URLSearchParams, config: AppConfig): string 
         : 'Slack reminder DM sent to the task owner.';
       break;
     case 'proof_ok':
-      text = 'Proof uploaded and evaluated by Pulse.';
+      text = 'Slack proof evaluated and scored by AI.';
+      break;
+    case 'list_synced':
+      text = `Slack List synced (${n} attached proof${n === 1 ? '' : 's'} AI-checked).`;
       break;
     case 'contacts_saved':
       text = `${n > 0 ? `${n} ` : ''}contact${n === 1 ? '' : 's'} saved to the directory.`;
@@ -163,51 +166,8 @@ const NAV: Array<{
   },
 ];
 
-function renderVoiceDock(openTasks: TaskRecord[]): string {
-  const taskOptions = openTasks
-    .slice(0, 60)
-    .map(
-      (t) =>
-        `<option value="${escapeHtml(t.slackItemId)}">${
-          t.company ? `[${escapeHtml(t.company)}] ` : ''
-        }${escapeHtml(t.title)}</option>`,
-    )
-    .join('');
-
-  return `
-  <button type="button" class="va-fab" id="va-fab" aria-label="Open Pulse Voice Assistant">
-    <span class="va-dot"></span><span>Voice Agent</span>
-  </button>
-  <section class="va-dock" id="va-dock" hidden aria-label="Pulse Voice Agent">
-    <div class="va-head">
-      <button type="button" class="va-orb" id="va-orb" title="Start or stop live two-way voice">${icon('mic', 18)}</button>
-      <div class="va-head-info">
-        <b>Pulse Voice Agent</b>
-        <span id="va-state">Tap mic to talk live, or type below</span>
-      </div>
-      <button type="button" class="btn small secondary" id="va-proof-toggle" title="Upload proof of work">${icon('upload', 14)}<span>Proof</span></button>
-      <button type="button" class="va-close" id="va-close" aria-label="Close voice assistant">&times;</button>
-    </div>
-    <div class="va-meter"><div id="va-meter-bar"></div></div>
-    <div class="va-log" id="va-log">
-      <p class="va-msg pulse">Hi! Ask me to delegate &amp; elaborate tasks, check FCB Academy / Esqyre / Fractur schedules, send Slack reminders, or upload proof of work.</p>
-    </div>
-    <div class="va-proof" id="va-proof-panel" hidden>
-      <div class="small" style="font-weight:650">Upload proof of work</div>
-      <form id="va-proof-form" enctype="multipart/form-data" style="display:flex;flex-direction:column;gap:7px">
-        <select name="taskId" required><option value="">Select task…</option>${taskOptions}</select>
-        <input type="url" name="proofUrl" placeholder="Link (Google Doc, Sheet, PR…)">
-        <input type="file" name="files" multiple accept=".png,.jpg,.jpeg,.pdf,.docx,.xlsx,.md,.txt">
-        <input type="text" name="note" placeholder="Optional note…">
-        <button type="submit" class="btn small">Submit &amp; Verify Proof</button>
-      </form>
-    </div>
-    <form class="va-form" id="va-form">
-      <input type="text" id="va-input" placeholder="Speak live or type a command…" autocomplete="off">
-      <button type="submit" class="btn small">Send</button>
-    </form>
-  </section>
-  <dialog class="task-dialog" id="task-dialog"><div class="dlg-head"><div style="display:flex;align-items:center;gap:12px"><div class="browser-dots"><span class="b-dot b-red"></span><span class="b-dot b-yel"></span><span class="b-dot b-grn"></span></div><strong>TASK DETAILS // PROJECT PULSE</strong></div><button type="button" class="btn yellow small" data-dlg-close>&times; Close</button></div><div class="dlg-body" id="task-dialog-body"></div></dialog>`;
+function renderTaskDialog(): string {
+  return `<dialog class="task-dialog" id="task-dialog"><div class="dlg-head"><div style="display:flex;align-items:center;gap:12px"><div class="browser-dots"><span class="b-dot b-red"></span><span class="b-dot b-yel"></span><span class="b-dot b-grn"></span></div><strong>TASK DETAILS // PROJECT PULSE</strong></div><button type="button" class="btn yellow small" data-dlg-close>&times; Close</button></div><div class="dlg-body" id="task-dialog-body"></div></dialog>`;
 }
 
 export function renderShell(input: {
@@ -249,7 +209,8 @@ export function renderShell(input: {
       ? 'Only your test Slack ID receives DMs.'
       : 'Reminders are being sent.';
 
-  const voiceDockHtml = renderVoiceDock(openTasks);
+  const taskDialogHtml = renderTaskDialog();
+  void openTasks;
 
   const topTabs: Array<{ tab: DashboardTab; label: string }> = [
     { tab: 'home', label: 'Overview' },
@@ -286,6 +247,7 @@ ${FONTS_HEAD}
   <a class="brand" href="${basePath}?tab=home">${BRAND_MARK}<span>Project Pulse</span></a>
   <nav class="top-links" aria-label="Primary navigation">${topLinks}</nav>
   <div class="top-actions">
+    <a class="btn secondary small" href="${basePath}?tab=home#voice-agent">${icon('mic', 14)}<span>Voice Agent</span></a>
     <span class="pill" title="${escapeHtml(user.email)}">${escapeHtml(user.name)}</span>
     <a class="btn small" href="${basePath}?tab=home#compose">${icon('plus', 14)}<span>New plan</span></a>
   </div>
@@ -316,7 +278,7 @@ ${page.body}
     </main>
   </div>
 </div>
-${voiceDockHtml}
+${taskDialogHtml}
 <script nonce="${nonce}">${CLIENT_JS}</script>
 </body>
 </html>`;

@@ -8,6 +8,7 @@ import {
   listTaskComments,
   listTasksFiltered,
 } from '../db/repositories/tasks.js';
+import { getLatestTaskVerdict, getLatestVerdictsForTasks } from '../db/repositories/verdicts.js';
 import { countWorkdaysBetween, getLocalParts } from '../engine/dates.js';
 import { computeTargetRung } from '../engine/ladder.js';
 import {
@@ -16,6 +17,7 @@ import {
   TASK_STATUSES,
   type TaskRecord,
   type TaskStatus,
+  type VerdictRecord,
 } from '../types/domain.js';
 import { renderNotice, type PageCtx, type PageResult } from './layout.js';
 import {
@@ -26,6 +28,7 @@ import {
   icon,
   longDate,
   priorityBadge,
+  scoreBadge,
   shortDate,
 } from './theme.js';
 
@@ -75,10 +78,11 @@ export async function renderTaskDetailHtml(input: {
   todayIso: string;
 }): Promise<string> {
   const { db, basePath, taskId, backUrl, todayIso } = input;
-  const [task, people, comments] = await Promise.all([
+  const [task, people, comments, latestVerdict] = await Promise.all([
     getTaskById(db, taskId),
     listPeopleWithLoad(db, todayIso),
     listTaskComments(db, taskId),
+    getLatestTaskVerdict(db, taskId),
   ]);
   if (!task) {
     return '<div class="notice warn">Task not found.</div>';
@@ -140,6 +144,18 @@ export async function renderTaskDetailHtml(input: {
         .join('')
     : '<p class="muted small" style="margin:0">No comments or activity yet.</p>';
 
+  const hasSlackAttachment = (task.proofFileIds?.length ?? 0) > 0 || Boolean(task.proofLink);
+  const verdictScoreHtml = latestVerdict
+    ? `<div style="display:flex;flex-wrap:wrap;gap:8px;align-items:center;margin-bottom:8px">
+        ${scoreBadge(latestVerdict.aiScore, latestVerdict.confidence)}
+        <span class="pill ${statusPillClass(latestVerdict.outcome)}">${escapeHtml(latestVerdict.outcome.replace('_', ' '))}</span>
+        ${latestVerdict.model ? `<span class="muted small">Model: ${escapeHtml(latestVerdict.model)}</span>` : ''}
+      </div>
+      <div class="small"><strong>AI Summary:</strong> ${escapeHtml(latestVerdict.summary)}</div>
+      <div class="small muted" style="margin-top:4px">${escapeHtml(latestVerdict.reasoning)}</div>
+      ${latestVerdict.missing ? `<div class="small" style="margin-top:4px"><strong>Missing:</strong> ${escapeHtml(latestVerdict.missing)}</div>` : ''}`
+    : '<p class="muted small" style="margin:0">No AI proof evaluation recorded yet.</p>';
+
   return `
   <div style="display:flex;flex-direction:column;gap:16px">
     <div style="display:flex;flex-wrap:wrap;gap:8px;align-items:center;justify-content:space-between">
@@ -147,6 +163,7 @@ export async function renderTaskDetailHtml(input: {
         ${companyBadge(task.company)}
         ${priorityBadge(task.priority)}
         <span class="pill ${statusPillClass(task.status)}">${escapeHtml(task.status)}</span>
+        ${latestVerdict ? scoreBadge(latestVerdict.aiScore, latestVerdict.confidence) : ''}
       </div>
       <form method="post" action="${basePath}/tasks/remind" style="margin:0">
         <input type="hidden" name="taskId" value="${escapeHtml(task.slackItemId)}">
@@ -182,17 +199,31 @@ export async function renderTaskDetailHtml(input: {
       </form>
     </div>
 
-    <div style="border-top:1px solid var(--line);padding-top:14px">
-      <strong style="font-size:14px">Upload Proof of Work</strong>
-      <p class="hint" style="margin:3px 0 8px">Submit a link, file (pdf/docx/xlsx/md/txt), or screenshot (png/jpg). Pulse runs AI verification immediately.</p>
-      <form method="post" action="${basePath}/tasks/proof" enctype="multipart/form-data" style="display:flex;flex-direction:column;gap:9px">
-        <input type="hidden" name="taskId" value="${escapeHtml(task.slackItemId)}">
-        <input type="hidden" name="back" value="${escapeHtml(backUrl)}">
-        <input type="url" name="proofUrl" placeholder="Proof URL (Google Doc, Sheet, Figma, GitHub PR…)">
-        <input type="file" name="files" multiple accept=".png,.jpg,.jpeg,.pdf,.docx,.xlsx,.md,.txt">
-        <input type="text" name="note" placeholder="Context or note…">
-        <div><button type="submit" class="btn small">${icon('upload', 14)}<span>Submit &amp; Verify Proof</span></button></div>
-      </form>
+    <div style="border-top:2px solid #000;padding-top:14px">
+      <div style="display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap;margin-bottom:8px">
+        <strong style="font-size:14px">Slack Proof &amp; AI Score (/100)</strong>
+        ${
+          hasSlackAttachment
+            ? `<form method="post" action="${basePath}/tasks/check-slack-proof" style="margin:0">
+                <input type="hidden" name="taskId" value="${escapeHtml(task.slackItemId)}">
+                <input type="hidden" name="back" value="${escapeHtml(backUrl)}">
+                <button type="submit" class="btn yellow small">${icon('check', 14)}<span>Check Slack Proof Now</span></button>
+              </form>`
+            : ''
+        }
+      </div>
+      ${verdictScoreHtml}
+      ${
+        hasSlackAttachment
+          ? `<div class="small muted" style="margin-top:6px">Slack attachments: ${
+              task.proofFileIds?.length ? task.proofFileIds.map((f) => `<code>${escapeHtml(f)}</code>`).join(' ') : ''
+            } ${
+              safeExternalHref(task.proofLink)
+                ? `<a href="${escapeHtml(safeExternalHref(task.proofLink)!)}" target="_blank" rel="noreferrer noopener">Proof Link</a>`
+                : ''
+            }</div>`
+          : '<p class="hint" style="margin:6px 0 0">Work proofs are uploaded directly in Slack (attach a PDF/file/link on the Slack List task or DM @pulse). Pulse automatically scores submissions out of 100 and notifies the manager.</p>'
+      }
     </div>
 
     <div style="border-top:1px solid var(--line);padding-top:14px;display:flex;flex-direction:column;gap:8px">
@@ -212,6 +243,7 @@ function renderTaskRow(
   t: TaskRecord,
   peopleById: Map<string, PersonWithLoad>,
   nudgeMap: Awaited<ReturnType<typeof getNudgeSummariesForTasks>>,
+  verdictMap: Map<string, VerdictRecord>,
   todayIso: string,
   now: Date,
   tz: string,
@@ -221,6 +253,7 @@ function renderTaskRow(
   const isOverdue = Boolean(t.dueDate && t.dueDate < todayIso && t.status !== 'Done');
   const owner = t.ownerSlackId ? peopleById.get(t.ownerSlackId) : null;
   const summary = nudgeMap.get(t.slackItemId);
+  const verdict = verdictMap.get(t.slackItemId);
   const step = Math.max(
     summary?.highestRungSent ?? 0,
     t.dueDate ? computeTargetRung(t.dueDate, now, tz) : 0,
@@ -231,9 +264,9 @@ function renderTaskRow(
   return `<tr class="${isOverdue ? 'row-overdue' : ''}">
     <td data-label="Task">
       <div class="title"><a href="${basePath}?tab=board&task=${encodeURIComponent(t.slackItemId)}" data-open-task="${escapeHtml(t.slackItemId)}">${escapeHtml(t.title)}</a></div>
-      <div class="sub">${companyBadge(t.company)} ${priorityBadge(t.priority)}${
-        subs.length > 0 ? ` <span class="pill pill-gray">${subDone}/${subs.length} subtasks</span>` : ''
-      }</div>
+      <div class="sub">${companyBadge(t.company)} ${priorityBadge(t.priority)} ${
+        verdict ? scoreBadge(verdict.aiScore, verdict.confidence) : ''
+      }${subs.length > 0 ? ` <span class="pill pill-gray">${subDone}/${subs.length} subtasks</span>` : ''}</div>
       ${t.doneWhen ? `<div class="sub">Done when: ${escapeHtml(t.doneWhen)}</div>` : ''}
     </td>
     <td data-label="Owner"><span class="who">${avatar(owner?.displayName ?? '?', t.ownerSlackId ?? '', owner?.avatarUrl)}${escapeHtml(owner?.displayName ?? 'Unassigned')}</span></td>
@@ -275,10 +308,16 @@ export async function renderBoard(ctx: PageCtx): Promise<PageResult> {
       ? tasks.filter((t) => t.priority === 'urgent' || t.priority === 'high')
       : tasks;
 
-  const nudgeMap = await getNudgeSummariesForTasks(
-    db,
-    visible.map((t) => ({ slackItemId: t.slackItemId, dueDate: t.dueDate })),
-  );
+  const [nudgeMap, verdictMap] = await Promise.all([
+    getNudgeSummariesForTasks(
+      db,
+      visible.map((t) => ({ slackItemId: t.slackItemId, dueDate: t.dueDate })),
+    ),
+    getLatestVerdictsForTasks(
+      db,
+      visible.map((t) => t.slackItemId),
+    ),
+  ]);
   const peopleById = new Map(people.map((p) => [p.slackUserId, p]));
 
   const boardLink = (extra: Record<string, string>): string => {
@@ -342,8 +381,9 @@ export async function renderBoard(ctx: PageCtx): Promise<PageResult> {
           const owner = t.ownerSlackId ? peopleById.get(t.ownerSlackId)?.displayName ?? t.ownerSlackId : 'Unassigned';
           const isOverdue = Boolean(t.dueDate && t.dueDate < todayIso && t.status !== 'Done');
           const subs = t.subtasks ?? [];
+          const verdict = verdictMap.get(t.slackItemId);
           return `<a href="${boardLink({ task: t.slackItemId })}" class="kanban-card${isOverdue ? ' is-overdue' : ''}" data-open-task="${escapeHtml(t.slackItemId)}">
-            <div style="display:flex;justify-content:space-between;gap:6px;align-items:center">${companyBadge(t.company)}${priorityBadge(t.priority)}</div>
+            <div style="display:flex;justify-content:space-between;gap:6px;align-items:center;flex-wrap:wrap">${companyBadge(t.company)}${priorityBadge(t.priority)}${verdict ? scoreBadge(verdict.aiScore, verdict.confidence) : ''}</div>
             <div class="kanban-card-title">${escapeHtml(t.title)}</div>
             <div class="kanban-card-meta">
               <span>${escapeHtml(owner)}</span>
@@ -386,7 +426,9 @@ export async function renderBoard(ctx: PageCtx): Promise<PageResult> {
             : key;
         const late = grpTasks.filter((t) => t.dueDate && t.dueDate < todayIso && t.status !== 'Done').length;
         const rows = grpTasks
-          .map((t) => renderTaskRow(t, peopleById, nudgeMap, todayIso, now, config.TZ, basePath))
+          .map((t) =>
+            renderTaskRow(t, peopleById, nudgeMap, verdictMap, todayIso, now, config.TZ, basePath),
+          )
           .join('');
         return `<section class="card">
           <div class="card-head">
@@ -458,8 +500,8 @@ export async function renderBoard(ctx: PageCtx): Promise<PageResult> {
 
   return {
     title: 'Tasks',
-    subtitle: `${visible.length} task${visible.length === 1 ? '' : 's'} shown · click any task to edit, nudge, or upload proof`,
-    actions: `<a class="btn secondary" href="${basePath}?tab=calendar">${icon('calendar', 16)}<span>Calendar</span></a><a class="btn" href="${basePath}?tab=home#compose">${icon('plus', 16)}<span>Delegate</span></a>`,
+    subtitle: `${visible.length} task${visible.length === 1 ? '' : 's'} shown · click any task to inspect details & Slack AI score`,
+    actions: `<form method="post" action="${basePath}/tasks/sync-list?back=${encodeURIComponent(boardLink({}))}" style="margin:0"><button type="submit" class="btn yellow">${icon('check', 16)}<span>Sync Slack &amp; Check Proofs</span></button></form><a class="btn secondary" href="${basePath}?tab=calendar">${icon('calendar', 16)}<span>Calendar</span></a><a class="btn" href="${basePath}?tab=home#compose">${icon('plus', 16)}<span>Delegate</span></a>`,
     body: `${renderNotice(query, config)}${directDetailCard}${viewBar}${blockedCard}${contentHtml}`,
   };
 }
@@ -558,7 +600,6 @@ export async function renderReview(ctx: PageCtx): Promise<PageResult> {
                 : item.originalFilename
                   ? `Uploaded file <code>${escapeHtml(item.originalFilename)}</code>`
                   : 'Self-declared, with nothing attached';
-            const conf = item.confidence !== null ? `${Math.round(item.confidence * 100)}% sure` : 'No score';
             return `
           <article class="card card-asym">
             <div class="card-head">
@@ -566,7 +607,10 @@ export async function renderReview(ctx: PageCtx): Promise<PageResult> {
                 <h2>${escapeHtml(item.taskTitle)}</h2>
                 <div class="muted small">${escapeHtml(item.ownerName ?? item.ownerSlackId ?? 'Unassigned')} · submitted ${escapeHtml(item.submittedAt.toISOString().slice(0, 10))}</div>
               </div>
-              <span class="pill ${statusPillClass(item.verdictOutcome)}">${escapeHtml(item.verdictOutcome.replace('_', ' '))} · ${conf}</span>
+              <div class="inline-form">
+                ${scoreBadge(item.aiScore, item.confidence)}
+                <span class="pill ${statusPillClass(item.verdictOutcome)}">${escapeHtml(item.verdictOutcome.replace('_', ' '))}</span>
+              </div>
             </div>
             <dl class="evidence">
               <div><dt>Done when</dt><dd>${escapeHtml(item.doneWhen ?? 'Not specified')}</dd></div>

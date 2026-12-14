@@ -13,6 +13,7 @@ import {
   releaseNudgeClaim,
 } from '../db/repositories/nudges.js';
 import { getPeopleByIds } from '../db/repositories/people.js';
+import { listRecordedProofRefsForTask } from '../db/repositories/proofs.js';
 import {
   listActiveRecurringRules,
   markRecurringRuleGenerated,
@@ -27,6 +28,7 @@ import {
   recordAppEvent,
   startSweepRun,
 } from '../db/repositories/telemetry.js';
+import type { ProofPipeline } from '../proof/pipeline.js';
 import {
   buildBlockedCheckinBlocks,
   buildBlockedManagerAlertBlocks,
@@ -111,6 +113,7 @@ export class TaskSweeper {
       db: SqlExecutor;
       slack: PulseSlackClient;
       listRepo: SlackListRepo;
+      proofPipeline?: ProofPipeline;
     },
   ) {}
 
@@ -293,6 +296,76 @@ export class TaskSweeper {
     return { sent, cleared, errors };
   }
 
+  /**
+   * Pulls latest Slack List items into Postgres and automatically runs AI proof
+   * verification (0-100 score + manager alert) for any unverified PDF/file/link
+   * attached directly on a Slack List row.
+   */
+  async syncListAndCheckSlackProofs(): Promise<{
+    tasksSeen: number;
+    proofsChecked: number;
+    errorCount: number;
+  }> {
+    const { config, db, listRepo, proofPipeline } = this.deps;
+    let tasksSeen = 0;
+    let proofsChecked = 0;
+    let errorCount = 0;
+
+    for (const listId of config.listIds) {
+      const { items } = await listRepo.fetchAllItems(listId);
+      tasksSeen += items.length;
+      await upsertTasks(db, items);
+      await markMissingTasksArchived(
+        db,
+        listId,
+        items.map((i) => i.slackItemId),
+      );
+
+      if (!proofPipeline) continue;
+
+      for (const item of items) {
+        const hasProof = (item.proofFileIds?.length ?? 0) > 0 || Boolean(item.proofLink);
+        if (!hasProof) continue;
+
+        try {
+          const recorded = await listRecordedProofRefsForTask(db, item.slackItemId);
+          const unverifiedFileIds = (item.proofFileIds ?? []).filter(
+            (id) => !recorded.fileIds.has(id),
+          );
+          const unverifiedUrl =
+            item.proofLink && !recorded.urls.has(item.proofLink.trim())
+              ? item.proofLink.trim()
+              : null;
+
+          if (unverifiedFileIds.length === 0 && !unverifiedUrl) continue;
+
+          await proofPipeline.processSubmission({
+            taskId: item.slackItemId,
+            listId: item.slackListId,
+            submittedBy: item.ownerSlackId ?? config.PULSE_MANAGER_ID,
+            files: unverifiedFileIds.map((id) => ({ id })),
+            url: unverifiedUrl,
+            note: 'Attached directly on Slack List task',
+            skipAckDm: true,
+            preserveDoneStatus: item.status === 'Done',
+          });
+          proofsChecked += 1;
+        } catch (err) {
+          errorCount += 1;
+          await recordAppEvent(db, {
+            level: 'warn',
+            category: 'slack_list_proof_scan',
+            message: `Could not verify Slack attachment on "${item.title}": ${
+              err instanceof Error ? err.message : String(err)
+            }`,
+          }).catch(() => undefined);
+        }
+      }
+    }
+
+    return { tasksSeen, proofsChecked, errorCount };
+  }
+
   async runSweep(now = new Date()): Promise<SweepResult> {
     if (this.inFlight) {
       return {
@@ -321,17 +394,11 @@ export class TaskSweeper {
       await this.syncWorkspaceRosterIfStale(now);
       recurringCreated = await this.processRecurringRules(now);
 
-      // 1 & 2. Poll each configured Slack List once, upsert rows into Postgres
-      for (const listId of config.listIds) {
-        const { items } = await listRepo.fetchAllItems(listId);
-        tasksSeen += items.length;
-        await upsertTasks(db, items);
-        await markMissingTasksArchived(
-          db,
-          listId,
-          items.map((i) => i.slackItemId),
-        );
-      }
+      // 1 & 2. Poll each Slack List, upsert rows into Postgres, and immediately verify any new
+      // Slack attachments / links BEFORE evaluating overdue escalations.
+      const listSync = await this.syncListAndCheckSlackProofs();
+      tasksSeen = listSync.tasksSeen;
+      errorCount += listSync.errorCount;
 
       if (isWeekendInZone(now, config.TZ)) {
         await finishSweepRun(db, runId, {

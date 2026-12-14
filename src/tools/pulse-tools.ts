@@ -25,6 +25,7 @@ import { recordAiUsage } from '../db/repositories/usage.js';
 import { addCalendarDays, addWorkdays, getLocalParts, isValidIsoDate } from '../engine/dates.js';
 import { buildSubtasksFromStrings, createAndNotifyTasks } from '../plan/assign.js';
 import type { ProofPipeline } from '../proof/pipeline.js';
+import type { SlackUploadedFileMeta } from '../proof/downloader.js';
 import { approveSubmittedProof, sendBackSubmittedProof } from '../proof/review-actions.js';
 import { buildNudgeDmBlocks } from '../slack/blocks.js';
 import type { PulseSlackClient } from '../slack/client.js';
@@ -49,6 +50,7 @@ export interface PulseToolContext {
   actorEmail?: string;
   actorName?: string;
   actorSlackId?: string | null;
+  pendingSlackFiles?: SlackUploadedFileMeta[];
 }
 
 export interface PulseToolDefinition {
@@ -665,6 +667,7 @@ export async function executePulseTool(
           subtasks: buildSubtasksFromStrings(p.subtasks),
         })),
         actorId,
+        managerId: ctx.config.PULSE_MANAGER_ID,
         contextTag: `agent_assign:${Date.now()}`,
       });
 
@@ -833,8 +836,9 @@ export async function executePulseTool(
 
       const proofUrl = typeof rawArgs.proofUrl === 'string' ? rawArgs.proofUrl.trim() : null;
       const note = typeof rawArgs.note === 'string' ? rawArgs.note.trim() : null;
-      if (!proofUrl && !note) {
-        throw new Error('Provide a proofUrl or a note describing the proof of work.');
+      const slackFiles = ctx.pendingSlackFiles ?? [];
+      if (!proofUrl && !note && slackFiles.length === 0) {
+        throw new Error('Provide a proofUrl, attached Slack file, or completion note.');
       }
 
       const result = await ctx.proofPipeline.processSubmission({
@@ -842,16 +846,18 @@ export async function executePulseTool(
         listId: task.slackListId,
         submittedBy: ctx.actorSlackId || actorName,
         url: proofUrl,
+        files: slackFiles,
         note,
         skipAckDm: true,
       });
 
       return {
-        prose: `Proof submitted for "${task.title}". Verdict: ${result.outcome.replace('_', ' ')}. ${result.summary}`,
+        prose: `Proof verified for "${task.title}" (AI Score: ${result.aiScore}/100, verdict: ${result.outcome.replace('_', ' ')}). ${result.summary}`,
         data: {
           taskId: task.slackItemId,
           proofId: result.proofId,
           outcome: result.outcome,
+          aiScore: result.aiScore,
           summary: result.summary,
           missing: result.missing ?? null,
           confidence: result.confidence ?? null,

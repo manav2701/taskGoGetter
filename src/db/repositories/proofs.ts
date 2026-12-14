@@ -131,10 +131,28 @@ export interface PendingReviewItem {
   verdictOutcome: string;
   meetsCriteria: string | null;
   confidence: number | null;
+  aiScore: number | null;
   summary: string;
   reasoning: string;
   missing: string | null;
   model: string | null;
+}
+
+export async function listRecordedProofRefsForTask(
+  db: SqlExecutor,
+  taskId: string,
+): Promise<{ fileIds: Set<string>; urls: Set<string> }> {
+  const res = await db.query<{ slack_file_id: string | null; url: string | null }>(
+    `SELECT slack_file_id, url FROM proofs WHERE task_id = $1`,
+    [taskId],
+  );
+  const fileIds = new Set<string>();
+  const urls = new Set<string>();
+  for (const r of res.rows) {
+    if (r.slack_file_id) fileIds.add(r.slack_file_id);
+    if (r.url) urls.add(r.url.trim());
+  }
+  return { fileIds, urls };
 }
 
 export async function listPendingReviewQueue(db: SqlExecutor): Promise<PendingReviewItem[]> {
@@ -157,6 +175,7 @@ export async function listPendingReviewQueue(db: SqlExecutor): Promise<PendingRe
     verdict_outcome: string;
     meets_criteria: string | null;
     confidence: number | null;
+    ai_score: number | null;
     summary: string;
     reasoning: string;
     missing: string | null;
@@ -182,6 +201,7 @@ export async function listPendingReviewQueue(db: SqlExecutor): Promise<PendingRe
       v.outcome AS verdict_outcome,
       v.meets_criteria,
       v.confidence,
+      v.ai_score,
       v.summary,
       v.reasoning,
       v.missing,
@@ -217,6 +237,12 @@ export async function listPendingReviewQueue(db: SqlExecutor): Promise<PendingRe
       verdictOutcome: r.verdict_outcome,
       meetsCriteria: r.meets_criteria,
       confidence: r.confidence,
+      aiScore:
+        r.ai_score !== null && r.ai_score !== undefined
+          ? Number(r.ai_score)
+          : r.confidence !== null
+            ? Math.round(r.confidence * 100)
+            : null,
       summary: r.summary,
       reasoning: r.reasoning,
       missing: r.missing,

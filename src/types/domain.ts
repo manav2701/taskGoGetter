@@ -106,6 +106,7 @@ export interface VerdictRecord {
   outcome: VerdictOutcome;
   meetsCriteria: MeetsCriteria | null;
   confidence: number | null;
+  aiScore?: number | null;
   model: string | null;
   summary: string;
   reasoning: string;

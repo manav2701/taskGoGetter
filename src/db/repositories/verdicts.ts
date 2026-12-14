@@ -15,6 +15,7 @@ interface VerdictRow {
   outcome: VerdictOutcome;
   meets_criteria: MeetsCriteria | null;
   confidence: number | null;
+  ai_score: number | null;
   model: string | null;
   summary: string;
   reasoning: string;
@@ -36,6 +37,12 @@ function mapVerdictRow(r: VerdictRow): VerdictRecord {
     outcome: r.outcome,
     meetsCriteria: r.meets_criteria,
     confidence: r.confidence,
+    aiScore:
+      r.ai_score !== null && r.ai_score !== undefined
+        ? Number(r.ai_score)
+        : r.confidence !== null
+          ? Math.round(r.confidence * 100)
+          : null,
     model: r.model,
     summary: r.summary,
     reasoning: r.reasoning,
@@ -58,6 +65,7 @@ export async function appendVerdict(
     outcome: VerdictOutcome;
     meetsCriteria?: MeetsCriteria | null;
     confidence?: number | null;
+    aiScore?: number | null;
     model?: string | null;
     summary: string;
     reasoning: string;
@@ -69,15 +77,21 @@ export async function appendVerdict(
     overriddenBy?: string | null;
   },
 ): Promise<VerdictRecord> {
+  const computedScore =
+    input.aiScore !== undefined && input.aiScore !== null
+      ? Math.min(100, Math.max(0, Math.round(input.aiScore)))
+      : input.confidence !== undefined && input.confidence !== null
+        ? Math.min(100, Math.max(0, Math.round(input.confidence * 100)))
+        : null;
   const res = await db.query<VerdictRow>(
     `
     INSERT INTO verdicts (
-      proof_id, task_id, tier, outcome, meets_criteria, confidence, model,
+      proof_id, task_id, tier, outcome, meets_criteria, confidence, ai_score, model,
       summary, reasoning, missing, tokens_in, tokens_out, estimated_cost_usd,
       human_override, overridden_by
     )
-    VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15)
-    RETURNING id, proof_id, task_id, tier, outcome, meets_criteria, confidence, model,
+    VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16)
+    RETURNING id, proof_id, task_id, tier, outcome, meets_criteria, confidence, ai_score, model,
               summary, reasoning, missing, tokens_in, tokens_out, estimated_cost_usd,
               decided_at, human_override, overridden_by
     `,
@@ -88,6 +102,7 @@ export async function appendVerdict(
       input.outcome,
       input.meetsCriteria ?? null,
       input.confidence ?? null,
+      computedScore,
       input.model ?? null,
       input.summary,
       input.reasoning,
@@ -126,7 +141,7 @@ export async function listAuditVerdicts(
     }
   >(
     `
-    SELECT v.id, v.proof_id, v.task_id, v.tier, v.outcome, v.meets_criteria, v.confidence,
+    SELECT v.id, v.proof_id, v.task_id, v.tier, v.outcome, v.meets_criteria, v.confidence, v.ai_score,
            v.model, v.summary, v.reasoning, v.missing, v.tokens_in, v.tokens_out,
            v.estimated_cost_usd, v.decided_at, v.human_override, v.overridden_by,
            t.title AS task_title,
@@ -153,6 +168,78 @@ export async function listAuditVerdicts(
     sha256: r.sha256,
     originalFilename: r.original_filename,
   }));
+}
+
+export async function getLatestTaskVerdict(
+  db: SqlExecutor,
+  taskId: string,
+): Promise<VerdictAuditEntry | null> {
+  const res = await db.query<
+    VerdictRow & {
+      task_title: string;
+      proof_kind: string;
+      proof_url: string | null;
+      slack_file_id: string | null;
+      sha256: string | null;
+      original_filename: string | null;
+    }
+  >(
+    `
+    SELECT v.id, v.proof_id, v.task_id, v.tier, v.outcome, v.meets_criteria, v.confidence, v.ai_score,
+           v.model, v.summary, v.reasoning, v.missing, v.tokens_in, v.tokens_out,
+           v.estimated_cost_usd, v.decided_at, v.human_override, v.overridden_by,
+           t.title AS task_title,
+           p.kind AS proof_kind,
+           p.url AS proof_url,
+           p.slack_file_id,
+           p.sha256,
+           p.original_filename
+    FROM verdicts v
+    JOIN tasks t ON t.slack_item_id = v.task_id
+    JOIN proofs p ON p.id = v.proof_id
+    WHERE v.task_id = $1
+    ORDER BY v.decided_at DESC, v.id DESC
+    LIMIT 1
+    `,
+    [taskId],
+  );
+  const r = res.rows[0];
+  return r
+    ? {
+        ...mapVerdictRow(r),
+        taskTitle: r.task_title,
+        proofKind: r.proof_kind,
+        proofUrl: r.proof_url,
+        slackFileId: r.slack_file_id,
+        sha256: r.sha256,
+        originalFilename: r.original_filename,
+      }
+    : null;
+}
+
+export async function getLatestVerdictsForTasks(
+  db: SqlExecutor,
+  taskIds: string[],
+): Promise<Map<string, VerdictRecord>> {
+  const map = new Map<string, VerdictRecord>();
+  if (taskIds.length === 0) return map;
+  const res = await db.query<VerdictRow>(
+    `
+    SELECT DISTINCT ON (task_id)
+           id, proof_id, task_id, tier, outcome, meets_criteria, confidence, ai_score, model,
+           summary, reasoning, missing, tokens_in, tokens_out, estimated_cost_usd,
+           decided_at, human_override, overridden_by
+    FROM verdicts
+    WHERE task_id = ANY($1::text[])
+    ORDER BY task_id, decided_at DESC, id DESC
+    `,
+    [taskIds],
+  );
+  for (const r of res.rows) {
+    const v = mapVerdictRow(r);
+    map.set(v.taskId, v);
+  }
+  return map;
 }
 
 export async function getMonthlyGeminiUsage(

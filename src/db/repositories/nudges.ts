@@ -114,6 +114,21 @@ export async function recordNudgeIfAbsent(
   return row ? { inserted: true, record: mapNudgeRow(row) } : { inserted: false, record: null };
 }
 
+export async function findTaskIdByNudgeThread(
+  db: SqlExecutor,
+  channelId: string,
+  threadTs: string,
+): Promise<string | null> {
+  const res = await db.query<{ task_id: string }>(
+    `SELECT task_id FROM nudges
+     WHERE channel_id = $1 AND slack_ts = $2
+     ORDER BY sent_at DESC
+     LIMIT 1`,
+    [channelId, threadTs],
+  );
+  return res.rows[0]?.task_id ?? null;
+}
+
 /**
  * Claims a rung for a task BEFORE the DM is sent, so the Postgres unique constraint
  * (task_id, rung, due_date_snapshot) — not the cron tick — is what guarantees a rung

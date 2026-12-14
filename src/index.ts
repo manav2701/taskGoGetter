@@ -70,8 +70,8 @@ async function main(): Promise<void> {
     );
   }
 
-  const sweeper = new TaskSweeper({ config, db, slack, listRepo });
   const proofPipeline = new ProofPipeline({ config, db, slack, listRepo, ai });
+  const sweeper = new TaskSweeper({ config, db, slack, listRepo, proofPipeline });
 
   const { app, socketHealth } = createBoltApp({
     config,
@@ -89,6 +89,7 @@ async function main(): Promise<void> {
     slack,
     listRepo,
     ai,
+    sweeper,
     proofPipeline,
     socketHealth,
   });
@@ -97,6 +98,9 @@ async function main(): Promise<void> {
   console.info('[bolt] Socket Mode connected');
 
   void sweeper.syncWorkspaceRosterIfStale(new Date(), true);
+  void sweeper.syncListAndCheckSlackProofs().catch((err) => {
+    console.warn('[startup] initial Slack List proof sync failed:', err instanceof Error ? err.message : String(err));
+  });
 
   const scheduler = new PulseScheduler({ config, db, slack, sweeper });
   scheduler.start();

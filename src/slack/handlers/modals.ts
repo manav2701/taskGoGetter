@@ -142,14 +142,13 @@ export function registerModalHandlers(
           text: blockerText,
           contextLabel: `blocked_channel:${task.slackItemId}`,
         });
-      } else {
-        await slack.postMessage({
-          kind: 'dm',
-          userId: config.PULSE_MANAGER_ID,
-          text: blockerText,
-          contextLabel: `blocked_manager:${task.slackItemId}`,
-        });
       }
+      await slack.postMessage({
+        kind: 'dm',
+        userId: config.PULSE_MANAGER_ID,
+        text: blockerText,
+        contextLabel: `blocked_manager:${task.slackItemId}`,
+      });
 
       if (meta.dmChannelId) {
         await slack.postMessage({

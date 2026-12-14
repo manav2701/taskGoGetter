@@ -94,6 +94,18 @@ export function priorityBadge(priority: string | null | undefined): string {
   return '<span class="pill pill-blue">Normal</span>';
 }
 
+export function scoreBadge(score?: number | null, confidence?: number | null): string {
+  const n =
+    typeof score === 'number' && Number.isFinite(score)
+      ? Math.min(100, Math.max(0, Math.round(score)))
+      : typeof confidence === 'number' && Number.isFinite(confidence)
+        ? Math.min(100, Math.max(0, Math.round(confidence * 100)))
+        : null;
+  if (n === null) return '';
+  const cls = n >= 80 ? 'pill-green' : n >= 50 ? 'pill-amber' : 'pill-red';
+  return `<span class="pill ${cls}">Score ${n}/100</span>`;
+}
+
 function dayNumber(iso: string): number {
   const [y, m, d] = iso.split('-').map(Number);
   return Math.round(Date.UTC(y ?? 1970, (m ?? 1) - 1, d ?? 1) / 86_400_000);
@@ -532,43 +544,84 @@ dialog.task-dialog::backdrop{background:rgba(23,30,25,.65)}
 .review-actions .inline-form input{flex:1;min-width:180px}
 .settings{display:grid;gap:16px;max-width:760px}
 
-/* Voice Agent Dock */
-.va-fab{
-  position:fixed;right:22px;bottom:22px;z-index:45;
-  display:inline-flex;align-items:center;gap:10px;padding:12px 18px;
-  border-radius:var(--r-btn);border:2px solid #000;background:var(--charcoal);color:var(--yellow);
-  font:800 14px/1 var(--head);box-shadow:var(--shadow-8);cursor:pointer;transition:all .2s var(--ease);
+/* Main Voice Agent Studio + Animated Mascot SVG Face */
+.va-studio-body{padding:18px 20px;display:grid;grid-template-columns:168px minmax(0,1fr);gap:18px;align-items:stretch}
+.va-left{display:flex;flex-direction:column;align-items:center;gap:10px}
+.va-stage{
+  position:relative;width:156px;height:156px;padding:0;
+  border:2px solid #000;border-radius:var(--r);background:#f7f5ef;
+  box-shadow:var(--shadow-4);cursor:pointer;overflow:hidden;
+  transition:transform .2s var(--ease),background-color .2s ease,box-shadow .2s var(--ease);
+  --va-talk:0;
 }
-.va-fab:hover{transform:translate(4px,4px);box-shadow:var(--shadow-4)}
-.va-fab .va-dot{width:10px;height:10px;border-radius:50%;background:var(--yellow);border:2px solid #000}
-.va-dock{
-  position:fixed;right:20px;bottom:20px;z-index:55;width:min(410px,calc(100vw - 24px));max-height:82vh;
-  display:flex;flex-direction:column;background:#fff;border:2px solid #000;border-radius:var(--r);
-  box-shadow:var(--shadow-12);overflow:hidden;
+.va-stage:hover{transform:translate(2px,2px);box-shadow:2px 2px 0 0 #000}
+.va-stage[data-mood=listening]{background:var(--sage)}
+.va-stage[data-mood=speaking]{background:var(--yellow)}
+.va-stage[data-mood=happy]{background:var(--sage)}
+.va-stage[data-mood=error]{background:#ffdeda}
+.va-stage:disabled{opacity:.75;cursor:wait}
+.va-bun-svg{display:block;width:100%;height:100%}
+.va-bun-rig{transform-origin:210px 210px;transition:transform .22s var(--ease)}
+[data-avatar-face-feature^="eye-"]{transform-box:fill-box;transform-origin:center center;transition:transform .16s ease}
+[data-avatar-compiled-surface-marking^="mouth-"]{transform-box:fill-box;transform-origin:center center;transition:transform .07s linear}
+[data-avatar-compiled-surface-marking^="blush-"]{transform-box:fill-box;transform-origin:center center;transition:transform .2s ease,fill-opacity .2s ease}
+
+/* Idle: gentle breathe & occasional blink */
+.va-stage[data-mood=idle] .va-bun-rig{animation:bunIdle 3.8s ease-in-out infinite}
+.va-stage[data-mood=idle] [data-avatar-face-feature^="eye-"]{animation:bunBlink 4.6s ease-in-out infinite}
+
+/* Connecting: curious tilt + eager eyes */
+.va-stage[data-mood=connecting] .va-bun-rig{animation:bunTilt 1.1s ease-in-out infinite}
+.va-stage[data-mood=connecting] [data-avatar-face-feature^="eye-"]{transform:scale(1.12)}
+
+/* Listening: attentive lean + bright blush */
+.va-stage[data-mood=listening] .va-bun-rig{animation:bunListen 2s ease-in-out infinite}
+.va-stage[data-mood=listening] [data-avatar-face-feature^="eye-"]{transform:scale(1.1);animation:bunBlink 5s ease-in-out infinite}
+.va-stage[data-mood=listening] [data-avatar-compiled-surface-marking^="blush-"]{transform:scale(1.12);fill-opacity:1}
+
+/* Thinking: head tilt + pensive look */
+.va-stage[data-mood=thinking] .va-bun-rig{transform:rotate(-5deg) translateY(-4px);animation:bunTilt 1.8s ease-in-out infinite}
+.va-stage[data-mood=thinking] [data-avatar-face-feature^="eye-"]{transform:translate(4px,-4px) scaleY(.75)}
+
+/* Speaking: bouncy nod + real-time audio-driven mouth expression */
+.va-stage[data-mood=speaking] .va-bun-rig{animation:bunTalk .55s ease-in-out infinite}
+.va-stage[data-mood=speaking] [data-avatar-compiled-surface-marking="mouth-outline"],
+.va-stage[data-mood=speaking] [data-avatar-compiled-surface-marking="mouth-inner"]{
+  transform:scaleY(calc(1 + var(--va-talk) * 1.45)) scaleX(calc(1 + var(--va-talk) * 0.16));
 }
-.va-dock[hidden],.va-fab[hidden]{display:none!important}
-.va-head{display:flex;align-items:center;gap:12px;padding:12px 14px;background:var(--charcoal);color:#fff;border-bottom:2px solid #000}
-.va-orb{
-  width:42px;height:42px;border-radius:12px;border:2px solid #000;background:var(--yellow);color:#000;
-  display:grid;place-items:center;cursor:pointer;flex:none;box-shadow:3px 3px 0 0 #000;transition:all .15s var(--ease);
-}
-.va-orb.live{background:#ff5f57;color:#fff}
-.va-orb.speaking{background:var(--sage);color:#000}
-.va-head-info{flex:1;min-width:0}
-.va-head-info b{display:block;font-family:var(--head);font-size:15px}
-.va-head-info span{display:block;font-size:12px;color:var(--sage)}
-.va-close{background:none;border:2px solid var(--sage);border-radius:8px;color:#fff;font-size:18px;cursor:pointer;padding:2px 8px}
-.va-log{flex:1;min-height:180px;max-height:310px;overflow-y:auto;padding:12px 14px;display:flex;flex-direction:column;gap:8px;background:var(--muted-surface)}
-.va-msg{margin:0;padding:9px 11px;border:2px solid #000;border-radius:10px;font-size:13.5px;line-height:1.4;max-width:92%}
+.va-stage[data-mood=speaking] [data-avatar-face-feature^="eye-"]{transform:scale(1.06)}
+.va-stage[data-mood=speaking] [data-avatar-compiled-surface-marking^="blush-"]{transform:scale(1.18);fill-opacity:1}
+
+/* Happy: tool done / celebration bounce + happy eyes */
+.va-stage[data-mood=happy] .va-bun-rig{animation:bunHappy .65s var(--ease) 2}
+.va-stage[data-mood=happy] [data-avatar-face-feature^="eye-"]{transform:scaleY(.38) scaleX(1.18)}
+.va-stage[data-mood=happy] [data-avatar-compiled-surface-marking^="blush-"]{transform:scale(1.22);fill-opacity:1}
+
+/* Error */
+.va-stage[data-mood=error] .va-bun-rig{transform:rotate(5deg) translateY(3px)}
+.va-stage[data-mood=error] [data-avatar-face-feature^="eye-"]{transform:scaleY(.45) scaleX(.9)}
+
+@keyframes bunIdle{0%,100%{transform:translateY(0) rotate(0deg)}50%{transform:translateY(-4px) rotate(.8deg)}}
+@keyframes bunTilt{0%,100%{transform:rotate(-4deg) translateY(-2px)}50%{transform:rotate(4deg) translateY(-2px)}}
+@keyframes bunListen{0%,100%{transform:translateY(-2px) scale(1.01)}50%{transform:translateY(-6px) scale(1.02)}}
+@keyframes bunTalk{0%,100%{transform:translateY(0) rotate(-1deg)}50%{transform:translateY(-7px) rotate(1.5deg)}}
+@keyframes bunHappy{0%,100%{transform:translateY(0) scale(1)}40%{transform:translateY(-12px) scale(1.05)}}
+@keyframes bunBlink{0%,92%,100%{transform:scaleY(1)}96%{transform:scaleY(.08)}}
+
+.va-right{display:flex;flex-direction:column;gap:10px;min-width:0}
+.va-status-row{display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap}
+.va-log{flex:1;min-height:140px;max-height:220px;overflow-y:auto;padding:12px;border:2px solid #000;border-radius:var(--r-sm);display:flex;flex-direction:column;gap:8px;background:var(--muted-surface)}
+.va-msg{margin:0;padding:8px 11px;border:2px solid #000;border-radius:10px;font-size:13.5px;line-height:1.4;max-width:92%}
 .va-msg.you{align-self:flex-end;background:var(--charcoal);color:#ffe17c}
 .va-msg.pulse{align-self:flex-start;background:#fff;color:#000}
 .va-msg.tool{align-self:flex-start;background:var(--sage);color:#000;font-size:12px;font-weight:700}
 .va-msg.err{align-self:flex-start;background:var(--yellow);color:#000;font-size:12.5px;font-weight:700}
-.va-proof{padding:10px 14px;border-top:2px solid #000;background:var(--yellow);display:flex;flex-direction:column;gap:7px}
-.va-form{display:flex;gap:8px;padding:10px 12px;border-top:2px solid #000;background:#fff}
+.va-form{display:flex;gap:8px}
 .va-form input{flex:1;padding:8px 10px;font-size:13.5px}
-.va-meter{height:5px;background:#000;width:100%;overflow:hidden}
+.va-meter{height:8px;background:#000;width:100%;border:2px solid #000;border-radius:6px;overflow:hidden}
 .va-meter>div{height:100%;width:0%;background:var(--yellow);transition:width .06s linear}
+
+@media (max-width:640px){.va-studio-body{grid-template-columns:1fr}}
 
 /* Login */
 .login{min-height:100vh;display:grid;place-items:center;padding:24px}
@@ -824,23 +877,23 @@ export const CLIENT_JS = String.raw`
     });
   }
 
-  var fab = $('#va-fab');
-  var dock = $('#va-dock');
-  if (fab && dock) {
-    var closeDock = $('#va-close', dock);
-    var orb = $('#va-orb', dock);
-    var stateEl = $('#va-state', dock);
-    var logEl = $('#va-log', dock);
-    var meterEl = $('#va-meter-bar', dock);
-    var form = $('#va-form', dock);
-    var input = $('#va-input', dock);
-    var proofToggle = $('#va-proof-toggle', dock);
-    var proofPanel = $('#va-proof-panel', dock);
-    var proofForm = $('#va-proof-form', dock);
-    var openVoiceBtns = $$('[data-open-voice]');
+  // Single Main Voice Agent Studio with strict singleton connection lock & animated bun face
+  var vaRoot = $('#voice-agent');
+  if (vaRoot) {
+    var orb = $('#va-orb', vaRoot);
+    var toggleBtn = $('#va-toggle-btn', vaRoot);
+    var moodPill = $('#va-mood-pill', vaRoot);
+    var stateEl = $('#va-state', vaRoot);
+    var logEl = $('#va-log', vaRoot);
+    var meterEl = $('#va-meter-bar', vaRoot);
+    var form = $('#va-form', vaRoot);
+    var input = $('#va-input', vaRoot);
 
     var ws = null, mic = null, capCtx = null, outCtx = null, workletNode = null;
-    var pending = [], held = 0, nextAt = 0, playing = [], liveOn = false, liveTextNode = null;
+    var pending = [], held = 0, nextAt = 0, playing = [];
+    var connState = 'idle'; // 'idle' | 'connecting' | 'live'
+    var sessionSeq = 0;
+    var liveTextNode = null, moodTimer = null, lastClickAt = 0;
     var CAPTURE_HZ = 16000, PLAYBACK_HZ = 24000, FRAME = 640;
 
     function addLine(cls, txt) {
@@ -852,65 +905,123 @@ export const CLIENT_JS = String.raw`
       return p;
     }
 
-    function setOrb(mode, label) {
-      orb.className = 'va-orb' + (mode ? ' ' + mode : '');
-      stateEl.textContent = label;
+    function setMood(mood, label) {
+      if (orb) {
+        orb.setAttribute('data-mood', mood);
+        orb.disabled = (mood === 'connecting');
+        if (mood !== 'speaking') orb.style.setProperty('--va-talk', '0');
+      }
+      if (moodPill) moodPill.textContent = mood.toUpperCase();
+      if (stateEl && label) stateEl.textContent = label;
+      if (toggleBtn) {
+        toggleBtn.disabled = (connState === 'connecting');
+        if (connState === 'live') toggleBtn.textContent = 'Stop Live Voice';
+        else if (connState === 'connecting') toggleBtn.textContent = 'Connecting…';
+        else toggleBtn.textContent = 'Start Live Voice';
+      }
     }
 
     function flushPlayback() {
-      for (var i = 0; i < playing.length; i++) { try { playing[i].stop(); } catch (e) {} }
+      for (var i = 0; i < playing.length; i++) {
+        try { playing[i].stop(); } catch (e) {}
+      }
       playing = [];
       nextAt = outCtx ? outCtx.currentTime : 0;
+      if (orb) orb.style.setProperty('--va-talk', '0');
     }
 
-    function playPcm(buf) {
-      if (!outCtx) return;
+    function playPcm(buf, seq) {
+      if (seq !== sessionSeq || !outCtx) return;
       var pcm = new Int16Array(buf);
       if (!pcm.length) return;
       var audio = outCtx.createBuffer(1, pcm.length, PLAYBACK_HZ);
       var ch = audio.getChannelData(0);
-      for (var i = 0; i < pcm.length; i++) ch[i] = pcm[i] / 0x8000;
+      var sumSq = 0;
+      for (var i = 0; i < pcm.length; i++) {
+        var sample = pcm[i] / 0x8000;
+        ch[i] = sample;
+        sumSq += sample * sample;
+      }
+      var rms = Math.sqrt(sumSq / pcm.length);
+      var talkVal = Math.min(1.4, Math.max(0.15, rms * 5.2));
       var src = outCtx.createBufferSource();
       src.buffer = audio;
       src.connect(outCtx.destination);
-      var at = Math.max(outCtx.currentTime + 0.06, nextAt);
+      var at = Math.max(outCtx.currentTime + 0.05, nextAt);
       src.start(at);
       nextAt = at + audio.duration;
       playing.push(src);
-      src.onended = function () { playing = playing.filter(function (s) { return s !== src; }); };
-      setOrb('speaking', 'Pulse is speaking…');
+
+      var delayMs = Math.max(0, Math.round((at - outCtx.currentTime) * 1000));
+      setTimeout(function () {
+        if (seq !== sessionSeq || connState !== 'live') return;
+        setMood('speaking', 'Pulse is speaking…');
+        if (orb) orb.style.setProperty('--va-talk', talkVal.toFixed(2));
+      }, delayMs);
+
+      src.onended = function () {
+        playing = playing.filter(function (s) { return s !== src; });
+        if (seq === sessionSeq && playing.length === 0) {
+          if (orb) orb.style.setProperty('--va-talk', '0');
+          if (connState === 'live') setMood('listening', 'Listening — speak naturally');
+        }
+      };
     }
 
-    function stopLive() {
-      liveOn = false;
+    function teardown(nextMood, nextLabel) {
+      sessionSeq += 1;
+      connState = 'idle';
       liveTextNode = null;
+      if (moodTimer) { clearTimeout(moodTimer); moodTimer = null; }
       flushPlayback();
       if (workletNode) { try { workletNode.port.close(); workletNode.disconnect(); } catch (e) {} }
-      if (mic) mic.getTracks().forEach(function (t) { t.stop(); });
-      if (capCtx) capCtx.close().catch(function () {});
-      if (outCtx) outCtx.close().catch(function () {});
-      if (ws) { try { ws.close(); } catch (e) {} }
+      if (mic) { try { mic.getTracks().forEach(function (t) { t.stop(); }); } catch (e) {} }
+      if (capCtx) { capCtx.close().catch(function () {}); }
+      if (outCtx) { outCtx.close().catch(function () {}); }
+      if (ws) {
+        try { ws.onopen = null; ws.onmessage = null; ws.onerror = null; ws.onclose = null; ws.close(); } catch (e) {}
+      }
       ws = null; mic = null; capCtx = null; outCtx = null; workletNode = null;
+      pending = []; held = 0;
       if (meterEl) meterEl.style.width = '0%';
-      setOrb('', 'Tap mic to talk live, or type below');
+      setMood(nextMood || 'idle', nextLabel || 'Click the avatar or Start Live Voice to talk');
     }
 
+    // Global singleton cleanup guarantees zero duplicate/parallel voice agents
+    if (typeof window.__pulseVoiceStop === 'function') {
+      try { window.__pulseVoiceStop(); } catch (e) {}
+    }
+    window.__pulseVoiceStop = function () { teardown('idle', 'Stopped'); };
+    window.addEventListener('pagehide', function () { teardown('idle'); });
+
     function startLive() {
+      var nowMs = Date.now();
+      if (nowMs - lastClickAt < 350) return;
+      lastClickAt = nowMs;
+      if (connState !== 'idle') return;
       if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia || typeof AudioContext === 'undefined') {
         addLine('err', 'Live audio requires Chrome, Edge, or Safari over HTTPS/localhost.');
+        setMood('error', 'Browser audio unavailable');
         return;
       }
-      setOrb('live', 'Connecting live voice…');
-      var proto = location.protocol === 'https:' ? 'wss' : 'ws';
-      ws = new WebSocket(proto + '://' + location.host + '/v1/voice');
-      ws.binaryType = 'arraybuffer';
 
-      ws.onmessage = function (e) {
-        if (e.data instanceof ArrayBuffer) { playPcm(e.data); return; }
+      teardown('connecting', 'Connecting live voice…');
+      var mySeq = ++sessionSeq;
+      connState = 'connecting';
+      setMood('connecting', 'Connecting live voice…');
+
+      var proto = location.protocol === 'https:' ? 'wss' : 'ws';
+      var socket = new WebSocket(proto + '://' + location.host + '/v1/voice');
+      socket.binaryType = 'arraybuffer';
+      ws = socket;
+
+      socket.onmessage = function (e) {
+        if (mySeq !== sessionSeq) return;
+        if (e.data instanceof ArrayBuffer) { playPcm(e.data, mySeq); return; }
         var v; try { v = JSON.parse(e.data); } catch (err) { return; }
         if (v.type === 'ready') {
-          liveOn = true;
-          setOrb('live', 'Listening — speak naturally');
+          connState = 'live';
+          setMood('listening', 'Listening — speak naturally');
         } else if (v.type === 'heard' && v.text) {
           if (input) input.value = v.text;
         } else if (v.type === 'said' && v.text) {
@@ -920,31 +1031,58 @@ export const CLIENT_JS = String.raw`
         } else if (v.type === 'tool') {
           liveTextNode = null;
           addLine('tool', (v.ok ? '✓ ' : '✗ ') + v.name + (v.summary ? ': ' + v.summary : ''));
+          if (v.ok && playing.length === 0) {
+            setMood('happy', 'Updated — continuing…');
+            if (moodTimer) clearTimeout(moodTimer);
+            moodTimer = setTimeout(function () {
+              if (mySeq === sessionSeq && connState === 'live' && playing.length === 0) {
+                setMood('listening', 'Listening — speak naturally');
+              }
+            }, 1400);
+          }
         } else if (v.type === 'interrupted') {
           liveTextNode = null;
           flushPlayback();
+          if (connState === 'live') setMood('listening', 'Listening — speak naturally');
         } else if (v.type === 'turn_end') {
           liveTextNode = null;
-          if (liveOn) setOrb('live', 'Listening — speak naturally');
+          if (connState === 'live' && playing.length === 0) {
+            setMood('listening', 'Listening — speak naturally');
+          }
         } else if (v.type === 'error') {
           addLine('err', v.message || 'Live voice failed.');
-          stopLive();
+          teardown('error', 'Voice error — try again');
         }
       };
 
-      ws.onerror = function () { addLine('err', 'Voice socket connection failed.'); stopLive(); };
-      ws.onclose = function () { if (liveOn) stopLive(); };
+      socket.onerror = function () {
+        if (mySeq !== sessionSeq) return;
+        addLine('err', 'Voice socket connection failed.');
+        teardown('error', 'Connection failed — try again');
+      };
 
-      ws.onopen = function () {
+      socket.onclose = function () {
+        if (mySeq !== sessionSeq) return;
+        teardown('idle', 'Session ended — click Start Live Voice to reconnect');
+      };
+
+      socket.onopen = function () {
+        if (mySeq !== sessionSeq) { try { socket.close(); } catch (e) {} return; }
         navigator.mediaDevices.getUserMedia({
           audio: { channelCount: 1, echoCancellation: true, noiseSuppression: false, autoGainControl: true }
         }).then(function (stream) {
+          if (mySeq !== sessionSeq) {
+            stream.getTracks().forEach(function (t) { t.stop(); });
+            return;
+          }
           mic = stream;
           capCtx = new AudioContext({ sampleRate: CAPTURE_HZ });
           return capCtx.audioWorklet.addModule('/assets/worklet.js').then(function () {
+            if (mySeq !== sessionSeq) return;
             var src = capCtx.createMediaStreamSource(stream);
             workletNode = new AudioWorkletNode(capCtx, 'pulse-cap');
             workletNode.port.onmessage = function (ev) {
+              if (mySeq !== sessionSeq) return;
               var d = ev.data;
               if (meterEl) meterEl.style.width = Math.min(100, Math.round(d.peak * 220)) + '%';
               pending.push(d.pcm);
@@ -953,7 +1091,7 @@ export const CLIENT_JS = String.raw`
               var out = new Int16Array(held), at = 0;
               for (var i = 0; i < pending.length; i++) { out.set(pending[i], at); at += pending[i].length; }
               pending = []; held = 0;
-              if (ws && ws.readyState === WebSocket.OPEN) ws.send(out.buffer);
+              if (ws === socket && socket.readyState === WebSocket.OPEN) socket.send(out.buffer);
             };
             src.connect(workletNode);
             var mute = capCtx.createGain(); mute.gain.value = 0;
@@ -962,21 +1100,24 @@ export const CLIENT_JS = String.raw`
             return outCtx.resume();
           });
         }).catch(function () {
+          if (mySeq !== sessionSeq) return;
           addLine('err', 'Microphone permission denied or unavailable.');
-          stopLive();
+          teardown('error', 'Microphone permission needed');
         });
       };
     }
 
-    function openDock(autoStart) {
-      dock.hidden = false;
-      fab.hidden = true;
-      if (autoStart && !ws) startLive();
+    function toggleLive() {
+      if (connState === 'connecting') return;
+      if (connState === 'live' || ws) {
+        teardown('idle', 'Session stopped — click Start Live Voice to talk');
+        return;
+      }
+      startLive();
     }
-    fab.addEventListener('click', function () { openDock(false); });
-    openVoiceBtns.forEach(function (b) { b.addEventListener('click', function () { openDock(true); }); });
-    closeDock.addEventListener('click', function () { stopLive(); dock.hidden = true; fab.hidden = false; });
-    orb.addEventListener('click', function () { if (ws) stopLive(); else startLive(); });
+
+    if (orb) orb.addEventListener('click', toggleLive);
+    if (toggleBtn) toggleBtn.addEventListener('click', toggleLive);
 
     if (form && input) {
       form.addEventListener('submit', function (e) {
@@ -985,58 +1126,35 @@ export const CLIENT_JS = String.raw`
         if (!msg) return;
         input.value = '';
         addLine('you', msg);
-        if (ws && ws.readyState === WebSocket.OPEN && liveOn) {
+        if (ws && ws.readyState === WebSocket.OPEN && connState === 'live') {
           ws.send(JSON.stringify({ type: 'text', text: msg }));
           return;
         }
-        setOrb('', 'Thinking…');
+        setMood('thinking', 'Thinking…');
         fetch('/app/assistant/chat', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({ message: msg })
         }).then(function (r) { return r.json(); })
           .then(function (j) {
-            if (Array.isArray(j.toolsUsed)) {
+            var anyTool = Array.isArray(j.toolsUsed) && j.toolsUsed.length > 0;
+            if (anyTool) {
               j.toolsUsed.forEach(function (t) {
                 addLine('tool', (t.ok ? '✓ ' : '✗ ') + t.name + ': ' + t.summary);
               });
             }
             addLine('pulse', j.reply || j.error || 'Done.');
-            setOrb('', 'Tap mic to talk live, or type below');
+            setMood(anyTool ? 'happy' : 'idle', 'Click the avatar or Start Live Voice to talk');
+            if (anyTool) {
+              setTimeout(function () {
+                if (connState === 'idle') setMood('idle', 'Click the avatar or Start Live Voice to talk');
+              }, 1600);
+            }
           })
           .catch(function () {
             addLine('err', 'Assistant request failed.');
-            setOrb('', 'Tap mic to talk live, or type below');
+            setMood('error', 'Request failed — try again');
           });
-      });
-    }
-
-    if (proofToggle && proofPanel) {
-      proofToggle.addEventListener('click', function () {
-        proofPanel.hidden = !proofPanel.hidden;
-      });
-    }
-
-    if (proofForm) {
-      proofForm.addEventListener('submit', function (e) {
-        e.preventDefault();
-        var fd = new FormData(proofForm);
-        var taskId = String(fd.get('taskId') || '');
-        if (!taskId) { addLine('err', 'Choose a task first.'); return; }
-        addLine('you', 'Uploading proof for selected task…');
-        fetch('/app/tasks/proof-json', { method: 'POST', body: fd })
-          .then(function (r) { return r.json(); })
-          .then(function (j) {
-            if (!j.ok) { addLine('err', j.error || 'Proof upload failed.'); return; }
-            var msg = 'Proof verdict (' + j.outcome + '): ' + j.summary;
-            addLine('tool', msg);
-            proofPanel.hidden = true;
-            proofForm.reset();
-            if (ws && ws.readyState === WebSocket.OPEN && liveOn) {
-              ws.send(JSON.stringify({ type: 'text', text: 'I just uploaded proof of work. Result: ' + msg + '. Confirm this briefly.' }));
-            }
-          })
-          .catch(function () { addLine('err', 'Could not upload proof.'); });
       });
     }
   }

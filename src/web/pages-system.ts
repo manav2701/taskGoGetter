@@ -13,7 +13,7 @@ import { getDayStartUtc, getMonthStartUtc } from '../engine/dates.js';
 import { getSlackRosterSyncStatus } from '../slack/roster.js';
 import { COMPANIES } from '../types/domain.js';
 import { renderNotice, type PageCtx, type PageResult } from './layout.js';
-import { avatar, companyBadge, escapeHtml, icon, shortDate, timeAgo } from './theme.js';
+import { avatar, companyBadge, escapeHtml, icon, scoreBadge, shortDate, timeAgo } from './theme.js';
 import { safeExternalHref, statusPillClass } from './pages-work.js';
 
 export async function renderAudit(ctx: PageCtx): Promise<PageResult> {
@@ -29,7 +29,7 @@ export async function renderAudit(ctx: PageCtx): Promise<PageResult> {
       return `<tr>
         <td data-label="When" class="small num">${escapeHtml(e.decidedAt.toISOString().replace('T', ' ').slice(0, 16))}</td>
         <td data-label="Task"><div class="title">${escapeHtml(e.taskTitle)}</div><div class="sub">Verdict #${e.id} · proof #${e.proofId}</div></td>
-        <td data-label="Verdict"><span class="pill ${statusPillClass(e.outcome)}">${escapeHtml(e.outcome.replace('_', ' '))}</span><div class="sub">${escapeHtml(e.tier)}</div></td>
+        <td data-label="Verdict">${scoreBadge(e.aiScore, e.confidence)} <span class="pill ${statusPillClass(e.outcome)}">${escapeHtml(e.outcome.replace('_', ' '))}</span><div class="sub">${escapeHtml(e.tier)}</div></td>
         <td data-label="Model">${escapeHtml(e.model ?? '—')}<div class="sub">${e.tokensIn} in · ${e.tokensOut} out</div></td>
         <td data-label="Reasoning">${escapeHtml(e.summary)}<div class="sub">${escapeHtml(e.reasoning)}</div></td>
         <td data-label="Evidence">${ref}${e.sha256 ? `<div class="sub">sha256 ${escapeHtml(e.sha256.slice(0, 12))}…</div>` : ''}</td>

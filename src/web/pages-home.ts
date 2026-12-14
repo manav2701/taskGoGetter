@@ -1,6 +1,7 @@
 import { getTaskDraft, listRecentTaskDrafts } from '../db/repositories/drafts.js';
 import { listPeopleWithLoad, type PersonWithLoad } from '../db/repositories/people.js';
 import { COMPANIES, TASK_PRIORITIES, type DraftTaskProposal } from '../types/domain.js';
+import { VOICE_AVATAR_SVG } from './avatar.js';
 import { renderNotice, type PageCtx, type PageResult } from './layout.js';
 import {
   avatar,
@@ -189,6 +190,39 @@ function renderPlanReview(
   </section>`;
 }
 
+function renderMainVoiceAgent(): string {
+  return `
+  <section class="browser-box" id="voice-agent" aria-label="Pulse Voice Agent">
+    <div class="browser-bar">
+      <div class="browser-dots"><span class="b-dot b-red"></span><span class="b-dot b-yel"></span><span class="b-dot b-grn"></span></div>
+      <span class="browser-title">MAIN VOICE AGENT // LIVE GEMINI AUDIO</span>
+      <span class="pill" id="va-mood-pill" style="font-size:11px;padding:2px 8px">IDLE</span>
+    </div>
+    <div class="va-studio-body">
+      <div class="va-left">
+        <button type="button" class="va-stage" id="va-orb" data-mood="idle" aria-label="Start or stop live Voice Agent">
+          ${VOICE_AVATAR_SVG}
+        </button>
+        <button type="button" class="btn small" id="va-toggle-btn">Start Live Voice</button>
+        <div class="va-meter"><div id="va-meter-bar"></div></div>
+      </div>
+      <div class="va-right">
+        <div class="va-status-row">
+          <span id="va-state" class="small" style="font-weight:700">Click the avatar or Start Live Voice to talk</span>
+          <span class="muted small">Proofs are uploaded in Slack</span>
+        </div>
+        <div class="va-log" id="va-log">
+          <p class="va-msg pulse">Hi! Ask me to delegate &amp; elaborate tasks, check FCB Academy / Esqyre / Fractur schedules, send Slack reminders, or inspect AI scores out of 100. Work proof files must be attached directly in Slack.</p>
+        </div>
+        <form class="va-form" id="va-form">
+          <input type="text" id="va-input" placeholder="Speak live or type a command to Pulse…" autocomplete="off">
+          <button type="submit" class="btn small">Send</button>
+        </form>
+      </div>
+    </div>
+  </section>`;
+}
+
 function renderComposer(ctx: PageCtx, people: PersonWithLoad[]): string {
   const { basePath } = ctx;
   const [a, b] = firstNames(people);
@@ -198,16 +232,15 @@ function renderComposer(ctx: PageCtx, people: PersonWithLoad[]): string {
   <section class="browser-box composer" id="compose">
     <div class="browser-bar">
       <div class="browser-dots"><span class="b-dot b-red"></span><span class="b-dot b-yel"></span><span class="b-dot b-grn"></span></div>
-      <span class="browser-title">DELEGATE &amp; ELABORATE // SLACK LIST + VOICE</span>
+      <span class="browser-title">DELEGATE &amp; ELABORATE // SLACK LIST</span>
     </div>
     <form method="post" action="${basePath}/plan/draft" data-busy>
       <div class="composer-top">
         <div>
-          <span class="pill" style="margin-bottom:10px">NEW: AI TASK ELABORATOR + LIVE VOICE</span>
+          <span class="pill" style="margin-bottom:10px">AI TASK ELABORATOR</span>
           <h2>Delegate <span class="stroke-word">Work</span></h2>
           <p>Give a one-liner or full brief. Pulse automatically elaborates short requests into concrete deliverables, matches owners &amp; companies, and waits for your approval.</p>
         </div>
-        <button type="button" class="btn secondary small" data-open-voice>${icon('mic', 15)}<span>Talk to Voice Agent</span></button>
       </div>
       <textarea name="prompt" data-prompt maxlength="4000" rows="3" aria-label="Describe the tasks to assign" placeholder="For example: ${escapeHtml(ex1)}"></textarea>
       <div class="composer-opts">
@@ -219,10 +252,7 @@ function renderComposer(ctx: PageCtx, people: PersonWithLoad[]): string {
         <button type="button" class="example" data-example="${escapeHtml(ex2)}">Try: Fractur audit</button>
       </div>
       <div class="composer-bar">
-        <div class="left" data-recorder data-state="idle" data-base="${escapeHtml(basePath)}">
-          <button type="button" class="rec-btn" data-rec-btn aria-pressed="false">${icon('mic', 16)}<span data-rec-label>Dictate</span></button>
-          <span class="rec-status" data-rec-status aria-live="polite">Speak a request to transcribe into the box, or use Voice Agent for two-way conversation.</span>
-        </div>
+        <span class="rec-status">Prefer voice? Speak to the Main Voice Agent beside this panel.</span>
         <button class="btn big" type="submit" data-draft-submit>Elaborate &amp; draft ${icon('arrow', 16)}</button>
       </div>
     </form>
@@ -353,9 +383,14 @@ export async function renderHome(ctx: PageCtx): Promise<PageResult> {
         .join('')}</ul>`
     : `<div class="empty"><strong>No plans yet</strong><span>Delegate work above and it will show up here.</span></div>`;
 
+  const mainVoiceAgent = renderMainVoiceAgent();
+  const topWorkspace = activeDraft
+    ? `${compose}${mainVoiceAgent}`
+    : `<div class="cols">${mainVoiceAgent}${compose}</div>`;
+
   const body = `
   ${notice}
-  ${compose}
+  ${topWorkspace}
   ${flowBar}
   ${marquee}
   <section class="bento-3" aria-label="Companies umbrella">${companyCards}</section>

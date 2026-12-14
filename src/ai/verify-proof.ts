@@ -9,12 +9,32 @@ export const ProofAssessmentSchema = z.object({
     .min(1)
     .describe('2-3 sentences in plain English describing what was actually submitted'),
   meets_criteria: z.enum(['yes', 'partially', 'no', 'cannot_tell']),
+  score: z
+    .number()
+    .int()
+    .min(0)
+    .max(100)
+    .optional()
+    .describe(
+      'Integer score from 0 to 100 measuring how completely the proof meets the task and Done-when criteria (80-100 = complete, 50-79 = partial, 0-49 = insufficient)',
+    ),
   confidence: z.number().min(0).max(1),
   evidence: z.string().describe('Specific facts in the proof supporting this assessment'),
   missing: z
     .string()
     .describe('What the done_when criteria asked for that is missing or unclear, or empty if none'),
 });
+
+export function computeScoreOutOf100(
+  score?: number | null,
+  confidence?: number | null,
+): number {
+  if (typeof score === 'number' && Number.isFinite(score)) {
+    return Math.min(100, Math.max(0, Math.round(score)));
+  }
+  const conf = typeof confidence === 'number' && Number.isFinite(confidence) ? confidence : 0;
+  return Math.min(100, Math.max(0, Math.round(conf * 100)));
+}
 
 export type ProofAssessment = z.infer<typeof ProofAssessmentSchema>;
 
@@ -68,6 +88,7 @@ export async function assessProof(deps: {
   const systemInstruction = [
     'You assess submitted task proof for a manager review workflow.',
     'Compare the submitted proof strictly against the task title and "done when" criteria.',
+    'Assign an honest integer `score` from 0 to 100 (80-100 = meets all criteria cleanly, 50-79 = partial or needs human check, 0-49 = missing/unrelated).',
     'Be concise: summary must be 2-3 plain English sentences describing what was actually submitted.',
     'If the proof is unclear or insufficient to verify the criteria, set meets_criteria to "cannot_tell" or "partially" with honest confidence.',
     'Judge only what the proof actually shows. Never assume work exists because a link resolves.',

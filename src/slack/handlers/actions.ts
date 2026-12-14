@@ -106,6 +106,12 @@ export function registerActionHandlers(
         text: `Snoozed *${task.title}* — new due date is *${newDueDate}*.`,
         contextLabel: `snooze:${task.slackItemId}`,
       });
+      await slack.postMessage({
+        kind: 'dm',
+        userId: config.PULSE_MANAGER_ID,
+        text: `:zzz: *Snoozed:* <@${body.user.id}> pushed *${task.title}* by 1 workday (new due: *${newDueDate}*).`,
+        contextLabel: `snooze_manager:${task.slackItemId}`,
+      });
     } catch (error) {
       await recordAppEvent(db, {
         level: 'error',
@@ -137,6 +143,12 @@ export function registerActionHandlers(
         threadTs: body.message?.ts,
         text: `Understood — still blocked. I'll leave *${task.title}* alone until *${nextDate}*.`,
         contextLabel: `still_blocked:${task.slackItemId}`,
+      });
+      await slack.postMessage({
+        kind: 'dm',
+        userId: config.PULSE_MANAGER_ID,
+        text: `:hourglass: *Still blocked:* <@${body.user.id}> confirmed *${task.title}* is still blocked (next check-in *${nextDate}*).`,
+        contextLabel: `still_blocked_manager:${task.slackItemId}`,
       });
     } catch (error) {
       await recordAppEvent(db, {
@@ -174,6 +186,12 @@ export function registerActionHandlers(
         threadTs: body.message?.ts,
         text: `Good news — *${task.title}* is back to *In progress*.${dueNote}`,
         contextLabel: `unblocked:${task.slackItemId}`,
+      });
+      await slack.postMessage({
+        kind: 'dm',
+        userId: config.PULSE_MANAGER_ID,
+        text: `:arrow_forward: *Unblocked:* <@${body.user.id}> moved *${task.title}* back to *In progress*.`,
+        contextLabel: `unblocked_manager:${task.slackItemId}`,
       });
     } catch (error) {
       await recordAppEvent(db, {

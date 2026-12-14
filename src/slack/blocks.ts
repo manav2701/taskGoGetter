@@ -459,6 +459,7 @@ export function buildManagerReviewBlocks(input: {
   summary: string;
   meetsCriteria: string;
   confidence: number;
+  aiScore?: number | null;
   evidence: string;
   missing: string;
   proofUrl: string | null;
@@ -478,13 +479,17 @@ export function buildManagerReviewBlocks(input: {
       : 'Self-declared (no attachment/link)';
 
   const submitterRef = input.submittedBy.startsWith('U') ? `<@${input.submittedBy}>` : input.submittedBy;
+  const score =
+    typeof input.aiScore === 'number'
+      ? input.aiScore
+      : Math.round((input.confidence ?? 0) * 100);
 
   const blocks: KnownBlock[] = [
     {
       type: 'section',
       text: {
         type: 'mrkdwn',
-        text: `:mag: *Proof review needed*\n*Task:* ${companyPrefix(input.task)}${input.task.title}\n*Submitted by:* ${submitterRef} · *Criteria:* ${input.meetsCriteria} (${Math.round(input.confidence * 100)}% confidence)`,
+        text: `:mag: *Proof review needed* · *AI Score: ${score} / 100*\n*Task:* ${companyPrefix(input.task)}${input.task.title}\n*Submitted by:* ${submitterRef} · *Criteria:* ${input.meetsCriteria}`,
       },
     },
     {
