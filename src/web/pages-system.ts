@@ -15,7 +15,6 @@ import { getSlackRosterSyncStatus } from '../slack/roster.js';
 import { buildAssigneeAiWorkPrompt } from '../ai/assignee-prompt.js';
 import { COMPANIES } from '../types/domain.js';
 import { renderNotice, type PageCtx, type PageResult } from './layout.js';
-import { renderManagersOverviewCard, renderTeamsSection } from './pages-teams.js';
 import { avatar, companyBadge, escapeHtml, icon, scoreBadge, shortDate, timeAgo } from './theme.js';
 import { safeExternalHref, statusPillClass } from './pages-work.js';
 
@@ -62,8 +61,6 @@ export async function renderPeople(ctx: PageCtx): Promise<PageResult> {
     query.get('role') === 'manager' || query.get('role') === 'member'
       ? (query.get('role') as 'manager' | 'member')
       : '';
-  const rawEditTeam = Number(query.get('editTeam') ?? '');
-  const editTeamId = Number.isInteger(rawEditTeam) && rawEditTeam > 0 ? rawEditTeam : null;
 
   const [allPeople, contacts, syncStatus, teams] = await Promise.all([
     listPeopleWithLoad(db, todayIso),
@@ -265,12 +262,10 @@ export async function renderPeople(ctx: PageCtx): Promise<PageResult> {
   return {
     title: 'People & Contacts',
     subtitle: 'Full Slack profiles, shared company roles across FCB Academy UAE, Esqyre, and Fractur',
-    actions: `<form method="post" action="${basePath}/people/sync" style="margin:0"><button type="submit" class="btn">${icon('plus', 15)}<span>Sync Slack Profiles</span></button></form>`,
+    actions: `<a class="btn secondary" href="${basePath}?tab=teams">${icon('flag', 15)}<span>Teams &amp; Managers</span></a><form method="post" action="${basePath}/people/sync" style="margin:0"><button type="submit" class="btn">${icon('plus', 15)}<span>Sync Slack Profiles</span></button></form>`,
     body: `
     ${renderNotice(query, ctx.config)}
     ${scopeWarn}
-    ${renderManagersOverviewCard({ basePath, people: allPeople, teams, config: ctx.config })}
-    ${renderTeamsSection({ basePath, people: allPeople, teams, editTeamId })}
     <div class="toolbar">
       <div class="chips">${companyTabs}</div>
       <div class="chips">${roleTabs}</div>

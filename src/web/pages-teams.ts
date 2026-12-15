@@ -1,11 +1,63 @@
 import type { AppConfig } from '../config/env.js';
-import { resolveIsDashboardManager, type PersonWithLoad } from '../db/repositories/people.js';
+import { listPeopleWithLoad, resolveIsDashboardManager, type PersonWithLoad } from '../db/repositories/people.js';
 import {
   explainDashboardManagerReasons,
+  listTeamsWithMembers,
   type TeamRecord,
 } from '../db/repositories/teams.js';
 import { COMPANIES } from '../types/domain.js';
+import { renderNotice, type PageCtx, type PageResult } from './layout.js';
 import { avatar, companyBadge, escapeHtml, icon } from './theme.js';
+
+function renderPersonPicker(input: {
+  fieldName: string;
+  people: PersonWithLoad[];
+  selectedIds: string[];
+  placeholder?: string;
+  emptyLabel?: string;
+}): string {
+  const { fieldName, people, selectedIds, placeholder, emptyLabel } = input;
+  const activePeople = people.filter((p) => p.active);
+  const byId = new Map(activePeople.map((p) => [p.slackUserId, p]));
+  const selectedSet = new Set(selectedIds);
+
+  const selectedChips = selectedIds
+    .map((id) => {
+      const p = byId.get(id);
+      const label = p?.displayName ?? id;
+      return `<span class="picker-chip" data-picker-chip="${escapeHtml(id)}">
+        <span>${escapeHtml(label)}</span>
+        <input type="hidden" name="${escapeHtml(fieldName)}" value="${escapeHtml(id)}">
+        <button type="button" aria-label="Remove ${escapeHtml(label)}">&times;</button>
+      </span>`;
+    })
+    .join('');
+
+  const options = activePeople
+    .filter((p) => !selectedSet.has(p.slackUserId))
+    .map((p) => {
+      const meta = [p.email, ...(p.companies ?? []), p.roleTitle].filter(Boolean).join(' · ');
+      const searchStr = `${p.displayName} ${p.realName ?? ''} ${p.email ?? ''} ${(p.companies ?? []).join(' ')} ${p.roleTitle ?? ''}`.toLowerCase();
+      return `<option value="${escapeHtml(p.slackUserId)}" data-label="${escapeHtml(p.displayName)}" data-search="${escapeHtml(searchStr)}">${escapeHtml(p.displayName)}${meta ? ` — ${escapeHtml(meta)}` : ''}</option>`;
+    })
+    .join('');
+
+  return `
+  <div class="person-picker" data-person-picker data-field="${escapeHtml(fieldName)}">
+    <div class="picker-chips" data-picker-chips>
+      ${selectedChips}
+      <span class="muted small" data-picker-empty>${escapeHtml(emptyLabel ?? 'None selected yet — search or pick below')}</span>
+    </div>
+    <div class="picker-controls">
+      <input type="search" data-picker-search placeholder="${escapeHtml(placeholder ?? 'Search by name, email, or company…')}" autocomplete="off">
+      <select data-picker-select aria-label="Select person">
+        <option value="">Choose member from dropdown…</option>
+        ${options}
+      </select>
+      <button type="button" class="btn secondary small" data-picker-add>+ Add</button>
+    </div>
+  </div>`;
+}
 
 export function renderManagersOverviewCard(input: {
   basePath: string;
@@ -19,7 +71,9 @@ export function renderManagersOverviewCard(input: {
   const managers = activePeople.filter((p) =>
     resolveIsDashboardManager({ email: p.email, person: p, config }),
   );
-  const managerIds = new Set(managers.map((m) => m.slackUserId));
+  const selectedDbManagerIds = activePeople
+    .filter((p) => p.dashboardRole === 'manager')
+    .map((p) => p.slackUserId);
 
   const teamManagerNamesByUser = new Map<string, string[]>();
   for (const tm of teams) {
@@ -78,22 +132,6 @@ export function renderManagersOverviewCard(input: {
     })
     .join('');
 
-  const checkboxList = activePeople
-    .map((p) => {
-      const checked = p.dashboardRole === 'manager' || managerIds.has(p.slackUserId);
-      const lockedEnv =
-        Boolean(p.isOwner) ||
-        p.slackUserId === config.PULSE_MANAGER_ID ||
-        p.slackUserId === config.adminRecipientId ||
-        (Boolean(config.TEST_ONLY_USER_ID) && p.slackUserId === config.TEST_ONLY_USER_ID);
-      return `<label class="chip" style="gap:6px;cursor:pointer">
-        <input type="checkbox" name="managerIds" value="${escapeHtml(p.slackUserId)}"${checked ? ' checked' : ''}>
-        <span>${escapeHtml(p.displayName)}</span>
-        ${lockedEnv ? '<span class="muted" style="font-size:10px">(root)</span>' : ''}
-      </label>`;
-    })
-    .join('');
-
   return `
   <section class="card card-yellow" id="managers-panel">
     <div class="card-head">
@@ -119,13 +157,19 @@ export function renderManagersOverviewCard(input: {
     </div>
     <form method="post" action="${basePath}/people/managers" style="border-top:1px solid var(--line);padding-top:14px;display:flex;flex-direction:column;gap:10px">
       <div style="display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap">
-        <strong style="font-size:13px;text-transform:uppercase;letter-spacing:.06em">Assign Multiple Managers</strong>
+        <strong style="font-size:13px;text-transform:uppercase;letter-spacing:.06em">Add or Update Dashboard Managers</strong>
         <label class="small" style="display:inline-flex;align-items:center;gap:6px;cursor:pointer">
           <input type="checkbox" name="revokeUnchecked" value="1">
-          <span>Also demote unchecked DB managers to Member</span>
+          <span>Demote anyone removed above back to Member</span>
         </label>
       </div>
-      <div class="chips" style="flex-wrap:wrap">${checkboxList}</div>
+      ${renderPersonPicker({
+        fieldName: 'managerIds',
+        people: activePeople,
+        selectedIds: selectedDbManagerIds,
+        placeholder: 'Search person by name or email to grant manager access…',
+        emptyLabel: 'No DB-assigned managers selected yet — search or pick from dropdown below',
+      })}
       <div>
         <button type="submit" class="btn small">${icon('check', 14)}<span>Save Manager Access</span></button>
       </div>
@@ -143,8 +187,8 @@ export function renderTeamsSection(input: {
   const activePeople = people.filter((p) => p.active);
   const editingTeam = editTeamId ? teams.find((t) => t.id === editTeamId) ?? null : null;
 
-  const editingManagerSet = new Set(editingTeam?.managers.map((m) => m.slackUserId) ?? []);
-  const editingMemberSet = new Set(editingTeam?.members.map((m) => m.slackUserId) ?? []);
+  const editingManagerIds = editingTeam?.managers.map((m) => m.slackUserId) ?? [];
+  const editingMemberIds = editingTeam?.members.map((m) => m.slackUserId) ?? [];
 
   const teamCards = teams
     .map((tm) => {
@@ -171,7 +215,7 @@ export function renderTeamsSection(input: {
             </div>
           </div>
           <div class="inline-form">
-            <a class="btn secondary small" href="${basePath}?tab=people&amp;editTeam=${tm.id}#team-editor">Edit</a>
+            <a class="btn secondary small" href="${basePath}?tab=teams&amp;editTeam=${tm.id}#team-editor">Edit</a>
             <form method="post" action="${basePath}/teams/delete" style="margin:0">
               <input type="hidden" name="teamId" value="${tm.id}">
               <button type="submit" class="btn danger small">Delete</button>
@@ -198,24 +242,6 @@ export function renderTeamsSection(input: {
       `<option value="${escapeHtml(co)}"${editingTeam?.company === co ? ' selected' : ''}>${escapeHtml(co)}</option>`,
   ).join('');
 
-  const managerChecks = activePeople
-    .map(
-      (p) => `<label class="chip" style="gap:6px;cursor:pointer">
-        <input type="checkbox" name="managerIds" value="${escapeHtml(p.slackUserId)}"${editingManagerSet.has(p.slackUserId) ? ' checked' : ''}>
-        <span>${escapeHtml(p.displayName)}</span>
-      </label>`,
-    )
-    .join('');
-
-  const memberChecks = activePeople
-    .map(
-      (p) => `<label class="chip" style="gap:6px;cursor:pointer">
-        <input type="checkbox" name="memberIds" value="${escapeHtml(p.slackUserId)}"${editingMemberSet.has(p.slackUserId) ? ' checked' : ''}>
-        <span>${escapeHtml(p.displayName)}</span>
-      </label>`,
-    )
-    .join('');
-
   return `
   <section class="card" id="teams-directory">
     <div class="card-head">
@@ -223,7 +249,7 @@ export function renderTeamsSection(input: {
         <h2>Separate Teams (${teams.length})</h2>
         <span class="muted small">Group people into functional teams with dedicated Team Managers &amp; shared filters across Tasks &amp; Leave</span>
       </div>
-      <a class="btn secondary small" href="${basePath}?tab=people#team-editor">${icon('plus', 14)}<span>New Team</span></a>
+      <a class="btn secondary small" href="${basePath}?tab=teams#team-editor">${icon('plus', 14)}<span>New Team</span></a>
     </div>
     ${
       teams.length > 0
@@ -234,7 +260,7 @@ export function renderTeamsSection(input: {
       ${editingTeam ? `<input type="hidden" name="teamId" value="${editingTeam.id}">` : ''}
       <div style="display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap">
         <strong style="font-size:14px">${editingTeam ? `Edit Team: ${escapeHtml(editingTeam.name)}` : 'Create Separate Team'}</strong>
-        ${editingTeam ? `<a class="btn quiet small" href="${basePath}?tab=people#teams-directory">Cancel edit</a>` : ''}
+        ${editingTeam ? `<a class="btn quiet small" href="${basePath}?tab=teams#teams-directory">Cancel edit</a>` : ''}
       </div>
       <div class="dlg-grid">
         <label class="f">Team Name
@@ -247,23 +273,57 @@ export function renderTeamsSection(input: {
           <input type="text" name="description" value="${escapeHtml(editingTeam?.description ?? '')}" placeholder="Scope &amp; deliverables owned by this team" maxlength="240">
         </label>
       </div>
-      <div>
-        <div class="small muted" style="margin-bottom:6px"><strong>Team Managers</strong> (select one or more — can manage team tasks &amp; leaves)</div>
-        <div class="chips" style="flex-wrap:wrap">${managerChecks}</div>
-      </div>
-      <div>
-        <label class="small" style="display:inline-flex;align-items:center;gap:6px;cursor:pointer">
-          <input type="checkbox" name="grantDashboardManager" value="1" checked>
-          <span>Automatically grant Dashboard Manager access to selected Team Managers</span>
-        </label>
-      </div>
-      <div>
-        <div class="small muted" style="margin-bottom:6px"><strong>Team Members</strong></div>
-        <div class="chips" style="flex-wrap:wrap">${memberChecks}</div>
+      <div class="cols">
+        <div>
+          <div class="small muted" style="margin-bottom:6px"><strong>Team Managers</strong> (select one or more)</div>
+          ${renderPersonPicker({
+            fieldName: 'managerIds',
+            people: activePeople,
+            selectedIds: editingManagerIds,
+            placeholder: 'Search or pick Team Manager…',
+            emptyLabel: 'No team managers selected',
+          })}
+          <label class="small" style="display:inline-flex;align-items:center;gap:6px;cursor:pointer;margin-top:8px">
+            <input type="checkbox" name="grantDashboardManager" value="1" checked>
+            <span>Grant Dashboard Manager access to selected Team Managers</span>
+          </label>
+        </div>
+        <div>
+          <div class="small muted" style="margin-bottom:6px"><strong>Team Members</strong></div>
+          ${renderPersonPicker({
+            fieldName: 'memberIds',
+            people: activePeople,
+            selectedIds: editingMemberIds,
+            placeholder: 'Search or pick Team Member…',
+            emptyLabel: 'No team members selected',
+          })}
+        </div>
       </div>
       <div>
         <button type="submit" class="btn small">${icon('check', 14)}<span>${editingTeam ? 'Save Team Changes' : 'Create Team'}</span></button>
       </div>
     </form>
   </section>`;
+}
+
+export async function renderTeamsPage(ctx: PageCtx): Promise<PageResult> {
+  const { basePath, db, todayIso, query } = ctx;
+  const rawEditTeam = Number(query.get('editTeam') ?? '');
+  const editTeamId = Number.isInteger(rawEditTeam) && rawEditTeam > 0 ? rawEditTeam : null;
+
+  const [people, teams] = await Promise.all([
+    listPeopleWithLoad(db, todayIso),
+    listTeamsWithMembers(db),
+  ]);
+
+  return {
+    title: 'Teams & Managers',
+    subtitle: 'Assign Dashboard Managers and organize Separate Teams across FCB Academy UAE, Esqyre & Fractur',
+    actions: `<a class="btn secondary" href="${basePath}?tab=people">${icon('people', 15)}<span>View People Directory</span></a>`,
+    body: `
+    ${renderNotice(query, ctx.config)}
+    ${renderManagersOverviewCard({ basePath, people, teams, config: ctx.config })}
+    ${renderTeamsSection({ basePath, people, teams, editTeamId })}
+    `,
+  };
 }

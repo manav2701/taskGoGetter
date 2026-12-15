@@ -1554,8 +1554,10 @@ export function createHttpHandler(deps: HttpHandlerDeps) {
               });
             }
           }
-          const notice = form.get('preserveMeta') === '1' ? 'managers_updated' : 'contacts_saved';
-          redirect(res, `${basePath}?tab=people&notice=${notice}&n=1`);
+          const isPreserve = form.get('preserveMeta') === '1';
+          const notice = isPreserve ? 'managers_updated' : 'contacts_saved';
+          const targetTab = isPreserve ? 'teams' : 'people';
+          redirect(res, `${basePath}?tab=${targetTab}&notice=${notice}&n=1`);
           return;
         }
 
@@ -1569,7 +1571,7 @@ export function createHttpHandler(deps: HttpHandlerDeps) {
             category: 'rbac',
             message: `${actorId} updated dashboard managers (+${result.promotedCount}, -${result.revokedCount}).`,
           });
-          redirect(res, `${basePath}?tab=people&notice=managers_updated#managers-panel`);
+          redirect(res, `${basePath}?tab=teams&notice=managers_updated#managers-panel`);
           return;
         }
 
@@ -1593,7 +1595,7 @@ export function createHttpHandler(deps: HttpHandlerDeps) {
               message: `${actorId} saved team "${team.name}" (${team.managers.length} managers, ${team.members.length} members).`,
             });
           }
-          redirect(res, `${basePath}?tab=people&notice=team_saved#teams-directory`);
+          redirect(res, `${basePath}?tab=teams&notice=team_saved#teams-directory`);
           return;
         }
 
@@ -1608,7 +1610,7 @@ export function createHttpHandler(deps: HttpHandlerDeps) {
               message: `${actorId} deleted team #${teamId}.`,
             });
           }
-          redirect(res, `${basePath}?tab=people&notice=team_deleted#teams-directory`);
+          redirect(res, `${basePath}?tab=teams&notice=team_deleted#teams-directory`);
           return;
         }
 

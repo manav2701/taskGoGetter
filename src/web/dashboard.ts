@@ -12,6 +12,7 @@ import { renderCalendar } from './pages-calendar.js';
 import { renderHome } from './pages-home.js';
 import { renderLeaveTracker } from './pages-leave.js';
 import { renderAi, renderAudit, renderConnect, renderHealth, renderPeople } from './pages-system.js';
+import { renderTeamsPage } from './pages-teams.js';
 import { renderBoard, renderHistory, renderRecurring, renderReview } from './pages-work.js';
 
 export type { DashboardTab } from './layout.js';
@@ -27,6 +28,7 @@ export const DASHBOARD_TABS: readonly DashboardTab[] = [
   'review',
   'history',
   'people',
+  'teams',
   'connect',
   'audit',
   'health',
@@ -117,6 +119,7 @@ const PAGES: Record<DashboardTab, (ctx: PageCtx) => Promise<PageResult>> = {
   review: renderReview,
   history: renderHistory,
   people: renderPeople,
+  teams: renderTeamsPage,
   connect: renderConnect,
   audit: renderAudit,
   health: renderHealth,

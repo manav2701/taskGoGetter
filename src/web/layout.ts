@@ -15,6 +15,7 @@ export type DashboardTab =
   | 'review'
   | 'history'
   | 'people'
+  | 'teams'
   | 'connect'
   | 'audit'
   | 'health'
@@ -175,6 +176,7 @@ const NAV: Array<{
     group: 'Umbrella',
     items: [
       { tab: 'people', label: 'People & Contacts', icon: 'people' },
+      { tab: 'teams', label: 'Teams & Managers', icon: 'flag' },
       { tab: 'connect', label: 'Claude & Slack', icon: 'connect' },
     ],
   },

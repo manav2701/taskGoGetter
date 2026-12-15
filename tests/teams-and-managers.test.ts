@@ -201,9 +201,23 @@ describe('Multi-Manager RBAC Visibility & Separate Teams', () => {
       headers: { cookie: `${SESSION_COOKIE_NAME}=${encodeURIComponent(manavCookie)}` },
     });
     expect(peoplePage.status).toBe(200);
-    expect(peoplePage.body).toContain('Dashboard Managers (2 Active)');
-    expect(peoplePage.body).toContain('Root Env (PULSE_MANAGER_ID)');
-    expect(peoplePage.body).toContain('Slack Owner');
+    expect(peoplePage.body).toContain('Slack Workspace Profiles');
+    expect(peoplePage.body).not.toContain('id="managers-panel"');
+    expect(peoplePage.body).not.toContain('id="teams-directory"');
+
+    const teamsPage = await invokeHttp(handler, {
+      method: 'GET',
+      url: '/app?tab=teams',
+      headers: { cookie: `${SESSION_COOKIE_NAME}=${encodeURIComponent(manavCookie)}` },
+    });
+    expect(teamsPage.status).toBe(200);
+    expect(teamsPage.body).toContain('Dashboard Managers (2 Active)');
+    expect(teamsPage.body).toContain('Root Env (PULSE_MANAGER_ID)');
+    expect(teamsPage.body).toContain('Slack Owner');
+    expect(teamsPage.body).toContain('data-person-picker');
+    expect(teamsPage.body).toContain('data-picker-search');
+    expect(teamsPage.body).toContain('data-picker-select');
+    expect(teamsPage.body).not.toContain('type="checkbox" name="managerIds"');
 
     // Bulk-assign Josh + Tarek alongside Manav & Muhad
     const bulkBody = new URLSearchParams();
@@ -220,7 +234,7 @@ describe('Multi-Manager RBAC Visibility & Separate Teams', () => {
 
     const joshAllowed = await invokeHttp(handler, {
       method: 'GET',
-      url: '/app?tab=people',
+      url: '/app?tab=teams',
       headers: { cookie: `${SESSION_COOKIE_NAME}=${encodeURIComponent(joshCookie)}` },
     });
     expect(joshAllowed.status).toBe(200);

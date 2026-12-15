@@ -709,6 +709,14 @@ dialog.task-dialog::backdrop{background:rgba(30,30,30,.72);backdrop-filter:blur(
 @media (prefers-reduced-motion:reduce){
   *,*::before,*::after{animation:none!important;transition:none!important}
 }
+.person-picker{display:flex;flex-direction:column;gap:8px;padding:10px 12px;border:1px solid var(--ink);background:var(--card)}
+.picker-chips{display:flex;flex-wrap:wrap;gap:6px;align-items:center;min-height:28px}
+.picker-chip{display:inline-flex;align-items:center;gap:6px;padding:4px 9px;background:var(--ink);color:var(--bg);font-size:12px;font-weight:700;letter-spacing:.03em}
+.picker-chip button{border:none;background:none;color:var(--bg);cursor:pointer;font-size:14px;line-height:1;padding:0 2px;font-weight:700}
+.picker-chip button:hover{color:var(--red)}
+.picker-controls{display:flex;flex-wrap:wrap;gap:8px;align-items:center}
+.picker-controls input[type=search]{flex:1 1 190px;min-width:160px}
+.picker-controls select{flex:1 1 220px;min-width:180px}
 `;
 
 export const CLIENT_JS = String.raw`
@@ -739,6 +747,126 @@ export const CLIENT_JS = String.raw`
         });
       }
     });
+  });
+
+  $$('[data-person-picker]').forEach(function (root) {
+    var fieldName = root.getAttribute('data-field') || 'userIds';
+    var chipsBox = $('[data-picker-chips]', root);
+    var searchInput = $('[data-picker-search]', root);
+    var selectEl = $('[data-picker-select]', root);
+    var addBtn = $('[data-picker-add]', root);
+    if (!chipsBox || !selectEl) return;
+
+    var allOpts = Array.prototype.slice.call(selectEl.options).slice(1).map(function (o) {
+      return {
+        value: o.value,
+        label: o.getAttribute('data-label') || o.textContent || o.value,
+        text: o.textContent || o.value,
+        search: (o.getAttribute('data-search') || o.textContent || '').toLowerCase()
+      };
+    });
+
+    function getSelectedSet() {
+      var set = {};
+      $$('input[type="hidden"]', chipsBox).forEach(function (inp) {
+        if (inp.value) set[inp.value] = true;
+      });
+      return set;
+    }
+
+    function syncEmptyState() {
+      var empty = $('[data-picker-empty]', chipsBox);
+      var count = $$('input[type="hidden"]', chipsBox).length;
+      if (empty) empty.style.display = count > 0 ? 'none' : '';
+    }
+
+    function refreshDropdown() {
+      var q = (searchInput ? searchInput.value : '').trim().toLowerCase();
+      var selected = getSelectedSet();
+      var matches = allOpts.filter(function (o) {
+        if (selected[o.value]) return false;
+        return !q || o.search.indexOf(q) !== -1;
+      });
+      while (selectEl.options.length > 0) selectEl.remove(0);
+      var placeholder = document.createElement('option');
+      placeholder.value = '';
+      placeholder.textContent = q
+        ? (matches.length ? matches.length + ' match' + (matches.length === 1 ? '' : 'es') + ' — pick or press Enter' : 'No matching people')
+        : 'Choose member from dropdown (' + matches.length + ')…';
+      selectEl.appendChild(placeholder);
+      matches.forEach(function (o) {
+        var opt = document.createElement('option');
+        opt.value = o.value;
+        opt.textContent = o.text;
+        opt.setAttribute('data-label', o.label);
+        selectEl.appendChild(opt);
+      });
+      if (q && matches.length === 1) selectEl.value = matches[0].value;
+    }
+
+    function addValue(val) {
+      if (!val) return;
+      var selected = getSelectedSet();
+      if (selected[val]) return;
+      var match = allOpts.find(function (o) { return o.value === val; });
+      var label = match ? match.label : val;
+      var chip = document.createElement('span');
+      chip.className = 'picker-chip';
+      chip.setAttribute('data-picker-chip', val);
+      var txt = document.createElement('span');
+      txt.textContent = label;
+      var hidden = document.createElement('input');
+      hidden.type = 'hidden';
+      hidden.name = fieldName;
+      hidden.value = val;
+      var rm = document.createElement('button');
+      rm.type = 'button';
+      rm.setAttribute('aria-label', 'Remove ' + label);
+      rm.innerHTML = '&times;';
+      rm.addEventListener('click', function () {
+        chip.remove();
+        syncEmptyState();
+        refreshDropdown();
+      });
+      chip.appendChild(txt);
+      chip.appendChild(hidden);
+      chip.appendChild(rm);
+      chipsBox.appendChild(chip);
+      if (searchInput) searchInput.value = '';
+      syncEmptyState();
+      refreshDropdown();
+    }
+
+    $$('[data-picker-chip] button', chipsBox).forEach(function (btn) {
+      btn.addEventListener('click', function () {
+        var chip = btn.closest('[data-picker-chip]');
+        if (chip) chip.remove();
+        syncEmptyState();
+        refreshDropdown();
+      });
+    });
+
+    if (searchInput) {
+      searchInput.addEventListener('input', refreshDropdown);
+      searchInput.addEventListener('keydown', function (e) {
+        if (e.key === 'Enter') {
+          e.preventDefault();
+          var val = selectEl.value;
+          if (!val && selectEl.options.length === 2) val = selectEl.options[1].value;
+          if (val) addValue(val);
+        }
+      });
+    }
+    selectEl.addEventListener('change', function () {
+      if (selectEl.value) addValue(selectEl.value);
+    });
+    if (addBtn) {
+      addBtn.addEventListener('click', function () {
+        if (selectEl.value) addValue(selectEl.value);
+      });
+    }
+    syncEmptyState();
+    refreshDropdown();
   });
 
   var prompt = $('[data-prompt]');
