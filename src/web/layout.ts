@@ -100,6 +100,9 @@ export function renderNotice(query: URLSearchParams, config: AppConfig): string 
     case 'roster_synced':
       text = `Synced ${n} Slack user profile${n === 1 ? '' : 's'} into Pulse.`;
       break;
+    case 'task_deleted':
+      text = 'Task permanently deleted from Pulse and Slack.';
+      break;
     case 'managers_updated':
       text = 'Dashboard Manager roles updated — changes apply immediately.';
       break;

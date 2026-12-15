@@ -48,7 +48,12 @@ import {
 } from '../db/repositories/leave.js';
 import { listProofsForTask } from '../db/repositories/proofs.js';
 import { saveAiSettings } from '../db/repositories/settings.js';
-import { addTaskComment, getTaskById, updateTaskLocalFields } from '../db/repositories/tasks.js';
+import {
+  addTaskComment,
+  deleteTaskCompletely,
+  getTaskById,
+  updateTaskLocalFields,
+} from '../db/repositories/tasks.js';
 import { deleteTeam, saveTeam, setDashboardManagersBulk } from '../db/repositories/teams.js';
 import { getLatestSweepRun, recordAppEvent } from '../db/repositories/telemetry.js';
 import { recordAiUsage } from '../db/repositories/usage.js';
@@ -1089,6 +1094,35 @@ export function createHttpHandler(deps: HttpHandlerDeps) {
 
           const sep = back.includes('?') ? '&' : '?';
           redirect(res, `${back}${sep}notice=updated`);
+          return;
+        }
+
+        if (method === 'POST' && subPath === '/tasks/delete') {
+          if (config.DASHBOARD_MANAGER_ONLY && !sessionUser.isManager) {
+            res.writeHead(403, { 'content-type': 'text/plain; charset=utf-8' });
+            res.end('Manager access required to delete tasks.');
+            return;
+          }
+          const form = await readFormBody(req);
+          const taskId = form.get('taskId')?.trim() ?? '';
+          const rawBack = safeBackPath(form.get('back'), `${basePath}?tab=board`);
+          const backUrl = new URL(rawBack, 'http://localhost');
+          backUrl.searchParams.delete('task');
+          backUrl.searchParams.set('notice', 'task_deleted');
+          const redirectTarget = `${backUrl.pathname}${backUrl.search}`;
+
+          const task = taskId ? await getTaskById(db, taskId) : null;
+          if (task) {
+            await deps.listRepo.deleteTaskRow?.(task.slackListId, task.slackItemId);
+            await deleteTaskCompletely(db, task.slackItemId);
+            await recordAppEvent(db, {
+              level: 'info',
+              category: 'task_deleted',
+              message: `Manager ${actorId} permanently deleted task "${task.title}" (${task.slackItemId}).`,
+              meta: { taskId: task.slackItemId, title: task.title, actorId },
+            });
+          }
+          redirect(res, redirectTarget);
           return;
         }
 

@@ -5,14 +5,24 @@ import { listPeopleWithLoad, type PersonWithLoad } from '../db/repositories/peop
 import { listAllRecurringRules } from '../db/repositories/recurring.js';
 import { listProofsForTask } from '../db/repositories/proofs.js';
 import {
+  deleteTaskCompletely,
   getTaskById,
   listCompletedTasksHistory,
+  listMonthlyCompletionChecklist,
   listTaskComments,
   listTasksFiltered,
+  type MonthlyCompletionChecklistItem,
 } from '../db/repositories/tasks.js';
 import { listTeamsWithMembers } from '../db/repositories/teams.js';
 import { getLatestTaskVerdict, getLatestVerdictsForTasks } from '../db/repositories/verdicts.js';
-import { countWorkdaysBetween, getLocalParts } from '../engine/dates.js';
+import {
+  countWorkdaysBetween,
+  getLocalParts,
+  MONTH_NAMES,
+  monthDateBounds,
+  parseYearMonth,
+  shiftYearMonth,
+} from '../engine/dates.js';
 import { computeTargetRung } from '../engine/ladder.js';
 import {
   COMPANIES,
@@ -315,11 +325,18 @@ export async function renderTaskDetailHtml(input: {
         <span class="pill ${statusPillClass(task.status)}">${escapeHtml(task.status)}</span>
         ${latestVerdict ? scoreBadge(latestVerdict.aiScore, latestVerdict.confidence) : ''}
       </div>
-      <form method="post" action="${basePath}/tasks/remind" style="margin:0">
-        <input type="hidden" name="taskId" value="${escapeHtml(task.slackItemId)}">
-        <input type="hidden" name="back" value="${escapeHtml(backUrl)}">
-        <button type="submit" class="btn secondary small"${!task.ownerSlackId ? ' disabled' : ''}>${icon('bell', 14)}<span>Send Reminder DM</span></button>
-      </form>
+      <div class="inline-form">
+        <form method="post" action="${basePath}/tasks/remind" style="margin:0">
+          <input type="hidden" name="taskId" value="${escapeHtml(task.slackItemId)}">
+          <input type="hidden" name="back" value="${escapeHtml(backUrl)}">
+          <button type="submit" class="btn secondary small"${!task.ownerSlackId ? ' disabled' : ''}>${icon('bell', 14)}<span>Send Reminder DM</span></button>
+        </form>
+        <form method="post" action="${basePath}/tasks/delete" style="margin:0" onsubmit="return confirm('Permanently delete this task from Pulse and Slack? This cannot be undone.')">
+          <input type="hidden" name="taskId" value="${escapeHtml(task.slackItemId)}">
+          <input type="hidden" name="back" value="${escapeHtml(backUrl)}">
+          <button type="submit" class="btn danger small">${icon('trash', 14)}<span>Delete Task</span></button>
+        </form>
+      </div>
     </div>
 
     <form method="post" action="${basePath}/tasks/update" style="display:flex;flex-direction:column;gap:12px">
@@ -441,6 +458,13 @@ function renderTaskRow(
     <td data-label="Reminders">${
       step > 0 ? `Step ${step} of 4` : '<span class="muted">Not started</span>'
     }<div class="sub">${summary?.totalNudgesSent ?? 0} sent</div></td>
+    <td data-label="Actions">
+      <form method="post" action="${basePath}/tasks/delete" style="margin:0" onsubmit="return confirm('Permanently delete this task from Pulse and Slack?')">
+        <input type="hidden" name="taskId" value="${escapeHtml(t.slackItemId)}">
+        <input type="hidden" name="back" value="${escapeHtml(`${basePath}?tab=board`)}">
+        <button type="submit" class="btn danger small">Delete</button>
+      </form>
+    </td>
   </tr>`;
 }
 
@@ -605,7 +629,7 @@ export async function renderBoard(ctx: PageCtx): Promise<PageResult> {
             <span class="muted small num">${grpTasks.length} task${grpTasks.length === 1 ? '' : 's'}${late ? ` · <span class="tone-overdue">${late} overdue</span>` : ''}</span>
           </div>
           <div class="table-wrap"><table class="stack">
-            <thead><tr><th>Task</th><th>Owner</th><th>Due</th><th>Status</th><th>Reminders</th></tr></thead>
+            <thead><tr><th>Task</th><th>Owner</th><th>Due</th><th>Status</th><th>Reminders</th><th>Actions</th></tr></thead>
             <tbody>${rows}</tbody>
           </table></div>
         </section>`;
@@ -846,22 +870,130 @@ export async function renderReview(ctx: PageCtx): Promise<PageResult> {
   };
 }
 
+export function renderMonthlyCompletionChecklistCard(input: {
+  basePath: string;
+  entries: MonthlyCompletionChecklistItem[];
+  monthLabel: string;
+  monthYm: string;
+  prevHref?: string;
+  nextHref?: string;
+  compact?: boolean;
+}): string {
+  const { basePath, entries, monthLabel, prevHref, nextHref, compact } = input;
+  const totalCompleted = entries.reduce((sum, e) => sum + e.completedCount, 0);
+  const completedPeople = entries.filter((e) => e.completedCount > 0).length;
+
+  const rows = entries
+    .map((e) => {
+      const doneBadge =
+        e.completedCount > 0
+          ? `<span class="pill pill-green">&#10003; ${e.completedCount} done</span>`
+          : `<span class="pill pill-gray">&#9675; 0 yet</span>`;
+      const taskItems = e.completedTasks
+        .map(
+          (t) =>
+            `<li style="margin:3px 0"><strong>${escapeHtml(t.title)}</strong> <span class="muted small">(${escapeHtml(shortDate(t.completedDate))})</span>${
+              t.aiScore !== null ? ` <span class="pill pill-blue">${Math.round(t.aiScore)}/100</span>` : ''
+            }</li>`,
+        )
+        .join('');
+      const tasksCell =
+        e.completedTasks.length > 0
+          ? `<details${e.completedTasks.length <= 2 ? ' open' : ''}>
+              <summary class="small" style="cursor:pointer;font-weight:700">${e.completedCount} completed task${e.completedCount === 1 ? '' : 's'}</summary>
+              <ul style="margin:6px 0 0;padding-left:18px;font-size:12.5px">${taskItems}</ul>
+            </details>`
+          : '<span class="muted small">No completed tasks recorded in this month yet</span>';
+
+      return `<tr>
+        <td data-label="Check">${doneBadge}</td>
+        <td data-label="Person">
+          <div class="who">${avatar(e.displayName, e.slackUserId, e.avatarUrl)}<div>
+            <strong>${escapeHtml(e.displayName)}</strong>
+            <div class="sub">${e.companies.map((co) => escapeHtml(co)).join(' / ') || 'General'}${
+              e.roleTitle ? ` &middot; ${escapeHtml(e.roleTitle)}` : ''
+            }</div>
+          </div></div>
+        </td>
+        <td data-label="Completed"><strong class="num" style="font-size:18px">${e.completedCount}</strong> <span class="muted small">done</span></td>
+        <td data-label="Open">${e.openCount} open</td>
+        <td data-label="Avg Score">${
+          e.avgAiScore !== null ? `<span class="pill pill-blue">${e.avgAiScore}/100</span>` : '<span class="muted">&mdash;</span>'
+        }</td>
+        <td data-label="Completed Tasks">${tasksCell}</td>
+      </tr>`;
+    })
+    .join('');
+
+  const navButtons =
+    prevHref && nextHref
+      ? `<div class="inline-form">
+          <a class="btn secondary small" href="${prevHref}">&larr; Prev</a>
+          <a class="btn secondary small" href="${nextHref}">Next &rarr;</a>
+        </div>`
+      : `<a class="btn secondary small" href="${basePath}?tab=history">Full Monthly History &rarr;</a>`;
+
+  return `
+  <section class="card" id="monthly-checklist">
+    <div class="card-head">
+      <div>
+        <h2>Monthly Completion Checklist &mdash; ${escapeHtml(monthLabel)}</h2>
+        <span class="muted small"><strong>${totalCompleted}</strong> task${totalCompleted === 1 ? '' : 's'} completed so far by <strong>${completedPeople}/${entries.length}</strong> active people${compact ? '' : ' across your organization'}</span>
+      </div>
+      ${navButtons}
+    </div>
+    <div class="table-wrap"><table class="stack">
+      <thead><tr><th>Checklist</th><th>Person</th><th>Completed</th><th>Remaining</th><th>Avg AI Score</th><th>Completed Work This Month</th></tr></thead>
+      <tbody>${rows || '<tr><td colspan="6" class="muted">No active team members synced yet.</td></tr>'}</tbody>
+    </table></div>
+  </section>`;
+}
+
 export async function renderHistory(ctx: PageCtx): Promise<PageResult> {
   const { basePath, db, todayIso, query } = ctx;
   const ownerFilter = query.get('owner')?.trim() || '';
   const companyFilter = query.get('company')?.trim() || '';
+  const teamIdParam = Number(query.get('team') ?? '');
+  const teamFilter = Number.isInteger(teamIdParam) && teamIdParam > 0 ? teamIdParam : 0;
   const fromFilter = query.get('from')?.trim() || '';
   const toFilter = query.get('to')?.trim() || '';
+  const { year, month } = parseYearMonth(query.get('month'), todayIso);
+  const { ymStr, firstOfMonth, lastOfMonth } = monthDateBounds(year, month);
+  const monthLabel = `${MONTH_NAMES[month - 1] ?? ymStr} ${year}`;
+  const prevYm = shiftYearMonth(year, month, -1);
+  const nextYm = shiftYearMonth(year, month, 1);
 
-  const [history, people] = await Promise.all([
+  const buildHistoryUrl = (extra: Record<string, string>): string => {
+    const p = new URLSearchParams();
+    p.set('tab', 'history');
+    p.set('month', ymStr);
+    if (ownerFilter) p.set('owner', ownerFilter);
+    if (companyFilter) p.set('company', companyFilter);
+    if (teamFilter) p.set('team', String(teamFilter));
+    for (const [k, v] of Object.entries(extra)) {
+      if (v) p.set(k, v);
+      else p.delete(k);
+    }
+    return `${basePath}?${p.toString()}`;
+  };
+
+  const [history, people, checklist, teams] = await Promise.all([
     listCompletedTasksHistory(db, {
       ownerSlackId: ownerFilter || undefined,
       company: companyFilter || undefined,
+      teamId: teamFilter || undefined,
       fromDate: fromFilter || undefined,
       toDate: toFilter || undefined,
       limit: 150,
     }),
     listPeopleWithLoad(db, todayIso),
+    listMonthlyCompletionChecklist(db, {
+      fromDate: firstOfMonth,
+      toDate: lastOfMonth,
+      company: companyFilter || undefined,
+      teamId: teamFilter || undefined,
+    }),
+    listTeamsWithMembers(db),
   ]);
 
   const ownerOptions = people
@@ -875,11 +1007,33 @@ export async function renderHistory(ctx: PageCtx): Promise<PageResult> {
     (c) => `<option value="${escapeHtml(c)}"${companyFilter === c ? ' selected' : ''}>${escapeHtml(c)}</option>`,
   ).join('');
 
+  const teamOptions = teams
+    .map(
+      (tm) =>
+        `<option value="${tm.id}"${teamFilter === tm.id ? ' selected' : ''}>${escapeHtml(tm.name)}</option>`,
+    )
+    .join('');
+
+  const checklistCard = renderMonthlyCompletionChecklistCard({
+    basePath,
+    entries: checklist,
+    monthLabel,
+    monthYm: ymStr,
+    prevHref: buildHistoryUrl({
+      month: `${prevYm.year}-${String(prevYm.month).padStart(2, '0')}`,
+    }),
+    nextHref: buildHistoryUrl({
+      month: `${nextYm.year}-${String(nextYm.month).padStart(2, '0')}`,
+    }),
+  });
+
   const rows = history
     .map((h) => {
       const safeUrl = safeExternalHref(h.proofLink);
       return `<tr>
         <td data-label="Task"><div class="title">${escapeHtml(h.title)}</div><div class="sub">${companyBadge(h.company)} ${
+          h.verdictAiScore !== null ? scoreBadge(h.verdictAiScore, null) : ''
+        } ${
           h.verdictSummary ? escapeHtml(h.verdictSummary) : ''
         }</div></td>
         <td data-label="Owner">${escapeHtml(h.ownerName ?? h.ownerSlackId ?? 'Unassigned')}</td>
@@ -893,12 +1047,16 @@ export async function renderHistory(ctx: PageCtx): Promise<PageResult> {
 
   return {
     title: 'History',
-    subtitle: 'Finished work and how it was verified',
+    subtitle: 'Monthly completion checklist per person & finished work archive',
     body: `
+    ${checklistCard}
     <section class="card">
+      <div class="card-head"><h2>Completed Task Log (${history.length})</h2></div>
       <form method="get" action="${basePath}" class="filter-bar">
         <input type="hidden" name="tab" value="history">
+        <input type="hidden" name="month" value="${escapeHtml(ymStr)}">
         <label class="f">Company<select name="company"><option value="">All companies</option>${companyOptions}</select></label>
+        ${teams.length > 0 ? `<label class="f">Team<select name="team"><option value="">All teams</option>${teamOptions}</select></label>` : ''}
         <label class="f">Owner<select name="owner"><option value="">Everyone</option>${ownerOptions}</select></label>
         <label class="f">From<input type="date" name="from" value="${escapeHtml(fromFilter)}"></label>
         <label class="f">To<input type="date" name="to" value="${escapeHtml(toFilter)}"></label>

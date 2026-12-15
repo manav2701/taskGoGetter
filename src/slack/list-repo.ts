@@ -462,4 +462,24 @@ export class SlackListRepo {
       throw new Error(`slackLists.items.update failed: ${res.error ?? 'unknown error'}`);
     }
   }
+
+  async deleteTaskRow(listId: string, rowId: string): Promise<void> {
+    try {
+      const res = await this.slack.withRateLimitRetry('slackLists.items.delete', () =>
+        this.slack.web.slackLists.items.delete({
+          list_id: listId,
+          id: rowId,
+        }),
+      );
+      if (!res.ok && res.error !== 'not_found' && res.error !== 'item_not_found') {
+        throw new Error(`slackLists.items.delete failed: ${res.error ?? 'unknown error'}`);
+      }
+    } catch (error) {
+      const msg = error instanceof Error ? error.message : String(error);
+      if (/item_not_found|not_found/i.test(msg)) {
+        return;
+      }
+      throw error;
+    }
+  }
 }

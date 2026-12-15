@@ -444,6 +444,7 @@ export interface CompletedTaskHistoryItem {
   taskId: string;
   title: string;
   company: string | null;
+  teamId: number | null;
   priority: TaskPriority;
   ownerSlackId: string | null;
   ownerName: string | null;
@@ -452,10 +453,27 @@ export interface CompletedTaskHistoryItem {
   proofLink: string | null;
   verdictTier: string | null;
   verdictOutcome: string | null;
+  verdictAiScore: number | null;
   verdictSummary: string | null;
   verdictModel: string | null;
   decidedAt: Date | null;
   humanOverride: boolean;
+}
+
+export async function deleteTaskCompletely(
+  db: SqlExecutor,
+  slackItemId: string,
+): Promise<boolean> {
+  return db.transaction(async (tx) => {
+    await tx.query(`SELECT set_config('pulse.allow_verdict_delete', '1', true)`);
+    await tx.query(`DELETE FROM verdicts WHERE task_id = $1`, [slackItemId]);
+    await tx.query(`DELETE FROM proofs WHERE task_id = $1`, [slackItemId]);
+    await tx.query(`DELETE FROM nudges WHERE task_id = $1`, [slackItemId]);
+    await tx.query(`DELETE FROM blocked_episodes WHERE task_id = $1`, [slackItemId]);
+    await tx.query(`DELETE FROM task_comments WHERE task_id = $1`, [slackItemId]);
+    const res = await tx.query(`DELETE FROM tasks WHERE slack_item_id = $1`, [slackItemId]);
+    return (res.rowCount ?? 0) > 0;
+  });
 }
 
 export async function listCompletedTasksHistory(
@@ -463,6 +481,7 @@ export async function listCompletedTasksHistory(
   filters: {
     ownerSlackId?: string;
     company?: string;
+    teamId?: number;
     fromDate?: string;
     toDate?: string;
     limit?: number;
@@ -478,6 +497,10 @@ export async function listCompletedTasksHistory(
   if (filters.company) {
     params.push(filters.company);
     conditions.push(`LOWER(COALESCE(t.company, '')) = LOWER($${params.length})`);
+  }
+  if (filters.teamId && Number.isFinite(filters.teamId)) {
+    params.push(filters.teamId);
+    conditions.push(`t.team_id = $${params.length}`);
   }
   if (filters.fromDate) {
     params.push(filters.fromDate);
@@ -495,6 +518,7 @@ export async function listCompletedTasksHistory(
     task_id: string;
     title: string;
     company: string | null;
+    team_id: number | string | null;
     priority: string | null;
     owner_slack_id: string | null;
     owner_name: string | null;
@@ -503,6 +527,7 @@ export async function listCompletedTasksHistory(
     proof_link: string | null;
     verdict_tier: string | null;
     verdict_outcome: string | null;
+    verdict_ai_score: number | string | null;
     verdict_summary: string | null;
     verdict_model: string | null;
     decided_at: Date | string | null;
@@ -513,6 +538,7 @@ export async function listCompletedTasksHistory(
       t.slack_item_id AS task_id,
       t.title,
       t.company,
+      t.team_id,
       t.priority,
       t.owner_slack_id,
       p.display_name AS owner_name,
@@ -521,6 +547,7 @@ export async function listCompletedTasksHistory(
       t.proof_link,
       lv.tier AS verdict_tier,
       lv.outcome AS verdict_outcome,
+      lv.ai_score AS verdict_ai_score,
       lv.summary AS verdict_summary,
       lv.model AS verdict_model,
       lv.decided_at,
@@ -528,7 +555,7 @@ export async function listCompletedTasksHistory(
     FROM tasks t
     LEFT JOIN people p ON p.slack_user_id = t.owner_slack_id
     LEFT JOIN LATERAL (
-      SELECT tier, outcome, summary, model, decided_at, human_override
+      SELECT tier, outcome, ai_score, summary, model, decided_at, human_override
       FROM verdicts v
       WHERE v.task_id = t.slack_item_id
       ORDER BY v.decided_at DESC, v.id DESC
@@ -545,6 +572,7 @@ export async function listCompletedTasksHistory(
     taskId: r.task_id,
     title: r.title,
     company: r.company ?? null,
+    teamId: r.team_id !== null && r.team_id !== undefined ? Number(r.team_id) : null,
     priority: normalizePriority(r.priority),
     ownerSlackId: r.owner_slack_id,
     ownerName: r.owner_name,
@@ -553,9 +581,153 @@ export async function listCompletedTasksHistory(
     proofLink: r.proof_link,
     verdictTier: r.verdict_tier,
     verdictOutcome: r.verdict_outcome,
+    verdictAiScore:
+      r.verdict_ai_score !== null && r.verdict_ai_score !== undefined
+        ? Number(r.verdict_ai_score)
+        : null,
     verdictSummary: r.verdict_summary,
     verdictModel: r.verdict_model,
     decidedAt: r.decided_at ? new Date(r.decided_at) : null,
     humanOverride: Boolean(r.human_override),
   }));
+}
+
+export interface MonthlyCompletionChecklistItem {
+  slackUserId: string;
+  displayName: string;
+  email: string | null;
+  avatarUrl: string | null;
+  companies: string[];
+  roleTitle: string | null;
+  completedCount: number;
+  openCount: number;
+  avgAiScore: number | null;
+  completedTasks: Array<{
+    taskId: string;
+    title: string;
+    company: string | null;
+    completedDate: string;
+    aiScore: number | null;
+  }>;
+}
+
+export async function listMonthlyCompletionChecklist(
+  db: SqlExecutor,
+  opts: {
+    fromDate: string;
+    toDate: string;
+    company?: string;
+    teamId?: number;
+  },
+): Promise<MonthlyCompletionChecklistItem[]> {
+  const openConds = [`NOT archived`, `status <> 'Done'`, `owner_slack_id IS NOT NULL`];
+  const openParams: unknown[] = [];
+  if (opts.company) {
+    openParams.push(opts.company);
+    openConds.push(`LOWER(COALESCE(company, '')) = LOWER($${openParams.length})`);
+  }
+  if (opts.teamId && Number.isFinite(opts.teamId)) {
+    openParams.push(opts.teamId);
+    openConds.push(`team_id = $${openParams.length}`);
+  }
+
+  const [peopleRes, completedRows, openRes] = await Promise.all([
+    db.query<{
+      slack_user_id: string;
+      display_name: string;
+      email: string | null;
+      avatar_url: string | null;
+      companies: unknown;
+      role_title: string | null;
+    }>(
+      `SELECT slack_user_id, display_name, email, avatar_url, companies, role_title
+       FROM people
+       WHERE active = TRUE
+       ORDER BY LOWER(display_name) ASC`,
+    ),
+    listCompletedTasksHistory(db, {
+      fromDate: opts.fromDate,
+      toDate: opts.toDate,
+      company: opts.company,
+      teamId: opts.teamId,
+      limit: 500,
+    }),
+    db.query<{ owner_slack_id: string; open_count: number | string }>(
+      `SELECT owner_slack_id, COUNT(*)::int AS open_count
+       FROM tasks
+       WHERE ${openConds.join(' AND ')}
+       GROUP BY owner_slack_id`,
+      openParams,
+    ),
+  ]);
+
+  const openByOwner = new Map<string, number>();
+  for (const r of openRes.rows) {
+    openByOwner.set(r.owner_slack_id, Number(r.open_count));
+  }
+
+  const completedByOwner = new Map<
+    string,
+    Array<{
+      taskId: string;
+      title: string;
+      company: string | null;
+      completedDate: string;
+      aiScore: number | null;
+    }>
+  >();
+  for (const c of completedRows) {
+    if (!c.ownerSlackId) continue;
+    const arr = completedByOwner.get(c.ownerSlackId) ?? [];
+    arr.push({
+      taskId: c.taskId,
+      title: c.title,
+      company: c.company,
+      completedDate: (c.decidedAt ? c.decidedAt.toISOString().slice(0, 10) : opts.fromDate),
+      aiScore: c.verdictAiScore,
+    });
+    completedByOwner.set(c.ownerSlackId, arr);
+  }
+
+  const items: MonthlyCompletionChecklistItem[] = [];
+  for (const p of peopleRes.rows) {
+    const companies = normalizeStringArray(p.companies);
+    if (
+      opts.company &&
+      !companies.some((c) => c.toLowerCase() === opts.company!.toLowerCase()) &&
+      !completedByOwner.has(p.slack_user_id) &&
+      !openByOwner.has(p.slack_user_id)
+    ) {
+      continue;
+    }
+    const doneList = completedByOwner.get(p.slack_user_id) ?? [];
+    const scored = doneList
+      .map((d) => d.aiScore)
+      .filter((s): s is number => s !== null && Number.isFinite(s));
+    const avgAiScore =
+      scored.length > 0
+        ? Math.round(scored.reduce((sum, v) => sum + v, 0) / scored.length)
+        : null;
+
+    items.push({
+      slackUserId: p.slack_user_id,
+      displayName: p.display_name,
+      email: p.email,
+      avatarUrl: p.avatar_url,
+      companies,
+      roleTitle: p.role_title,
+      completedCount: doneList.length,
+      openCount: openByOwner.get(p.slack_user_id) ?? 0,
+      avgAiScore,
+      completedTasks: doneList,
+    });
+  }
+
+  items.sort(
+    (a, b) =>
+      b.completedCount - a.completedCount ||
+      b.openCount - a.openCount ||
+      a.displayName.localeCompare(b.displayName),
+  );
+  return items;
 }

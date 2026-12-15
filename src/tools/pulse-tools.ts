@@ -21,6 +21,7 @@ import {
 } from '../db/repositories/recurring.js';
 import {
   addTaskComment,
+  deleteTaskCompletely,
   getTaskById,
   listOpenTasks,
   listTasksFiltered,
@@ -32,7 +33,7 @@ import {
   listTeamsWithMembers,
   saveTeam,
 } from '../db/repositories/teams.js';
-import { getLatestSweepRun } from '../db/repositories/telemetry.js';
+import { getLatestSweepRun, recordAppEvent } from '../db/repositories/telemetry.js';
 import { recordAiUsage } from '../db/repositories/usage.js';
 import {
   addCalendarDays,
@@ -352,6 +353,18 @@ export const PULSE_TOOLS: PulseToolDefinition[] = [
         },
       },
       required: ['action'],
+    },
+  },
+  {
+    name: 'delete_task',
+    description:
+      'Permanently delete a task from both Project Pulse database and the Slack List. Use when a manager asks to completely remove an assigned task.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        taskId: { type: 'string' },
+        taskTitle: { type: 'string', description: 'Task title fragment to locate the task if taskId is unknown.' },
+      },
     },
   },
 ];
@@ -1340,6 +1353,34 @@ export async function executePulseTool(
       return {
         prose: `Saved team "${team.name}" with ${team.managers.length} manager(s) (${team.managers.map((m) => m.displayName).join(', ') || 'none'}) and ${team.members.length} member(s).`,
         data: { team },
+      };
+    }
+
+    case 'delete_task': {
+      const taskIdArg = typeof rawArgs.taskId === 'string' ? rawArgs.taskId.trim() : '';
+      const taskTitleArg = typeof rawArgs.taskTitle === 'string' ? rawArgs.taskTitle.trim() : '';
+      let task = taskIdArg ? await getTaskById(ctx.db, taskIdArg) : null;
+      if (!task && taskTitleArg) {
+        const matches = await listTasksFiltered(ctx.db, {
+          search: taskTitleArg,
+          includeDone: true,
+          limit: 5,
+        });
+        task = matches[0] ?? null;
+      }
+      if (!task) {
+        throw new Error('Could not find matching task to delete. Provide exact taskId or taskTitle.');
+      }
+      await ctx.listRepo.deleteTaskRow?.(task.slackListId, task.slackItemId);
+      const deleted = await deleteTaskCompletely(ctx.db, task.slackItemId);
+      await recordAppEvent(ctx.db, {
+        level: 'info',
+        category: 'task_deleted',
+        message: `${actorId} permanently deleted task "${task.title}" (${task.slackItemId}) via tool.`,
+      });
+      return {
+        prose: `Permanently deleted "${task.title}" (${task.slackItemId}) from Pulse and Slack.`,
+        data: { deleted, taskId: task.slackItemId, title: task.title },
       };
     }
 

@@ -1,8 +1,11 @@
 import { getTaskDraft, listRecentTaskDrafts } from '../db/repositories/drafts.js';
 import { listPeopleWithLoad, type PersonWithLoad } from '../db/repositories/people.js';
+import { listMonthlyCompletionChecklist } from '../db/repositories/tasks.js';
+import { MONTH_NAMES, monthDateBounds, parseYearMonth } from '../engine/dates.js';
 import { COMPANIES, TASK_PRIORITIES, type DraftTaskProposal } from '../types/domain.js';
 import { VOICE_AVATAR_SVG } from './avatar.js';
 import { renderNotice, type PageCtx, type PageResult } from './layout.js';
+import { renderMonthlyCompletionChecklistCard } from './pages-work.js';
 import {
   avatar,
   companyBadge,
@@ -262,11 +265,16 @@ export async function renderHome(ctx: PageCtx): Promise<PageResult> {
   const draftId = query.get('draft');
   const validDraftId = draftId && UUID_RE.test(draftId) ? draftId : null;
 
-  const [shell, people, recent, draft] = await Promise.all([
+  const { year, month } = parseYearMonth(null, todayIso);
+  const { ymStr, firstOfMonth, lastOfMonth } = monthDateBounds(year, month);
+  const monthLabel = `${MONTH_NAMES[month - 1] ?? ymStr} ${year}`;
+
+  const [shell, people, recent, draft, monthlyChecklist] = await Promise.all([
     ctx.shell,
     listPeopleWithLoad(db, todayIso),
     listRecentTaskDrafts(db, 8),
     validDraftId ? getTaskDraft(db, validDraftId) : Promise.resolve(null),
+    listMonthlyCompletionChecklist(db, { fromDate: firstOfMonth, toDate: lastOfMonth }),
   ]);
   const { reviewQueue, openTasks } = shell;
   const peopleById = new Map(people.map((p) => [p.slackUserId, p]));
@@ -406,7 +414,14 @@ export async function renderHome(ctx: PageCtx): Promise<PageResult> {
         ${recentHtml}
       </div>
     </div>
-  </section>`;
+  </section>
+  ${renderMonthlyCompletionChecklistCard({
+    basePath,
+    entries: monthlyChecklist,
+    monthLabel,
+    monthYm: ymStr,
+    compact: true,
+  })}`;
 
   return {
     title: 'Dashboard',
