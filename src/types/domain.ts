@@ -31,6 +31,7 @@ export interface TaskRecord {
   status: TaskStatus;
   doneWhen: string | null;
   company?: string | null;
+  teamId?: number | null;
   priority?: TaskPriority;
   description?: string | null;
   subtasks?: TaskSubtask[];
@@ -52,6 +53,7 @@ export interface UpsertTaskInput {
   status: TaskStatus;
   doneWhen: string | null;
   company?: string | null;
+  teamId?: number | null;
   priority?: TaskPriority;
   description?: string | null;
   subtasks?: TaskSubtask[];

@@ -2,7 +2,8 @@ import { formatPricePerM, PDF_ENGINES, type ModelOption } from '../ai/types.js';
 import { listContacts } from '../db/repositories/contacts.js';
 import { countNudgesSentSince } from '../db/repositories/nudges.js';
 import { listMcpTokens } from '../db/repositories/oauth.js';
-import { listPeopleWithLoad } from '../db/repositories/people.js';
+import { listPeopleWithLoad, resolveIsDashboardManager } from '../db/repositories/people.js';
+import { listTeamsWithMembers } from '../db/repositories/teams.js';
 import {
   countErrorsSince,
   getLatestSweepRun,
@@ -14,6 +15,7 @@ import { getSlackRosterSyncStatus } from '../slack/roster.js';
 import { buildAssigneeAiWorkPrompt } from '../ai/assignee-prompt.js';
 import { COMPANIES } from '../types/domain.js';
 import { renderNotice, type PageCtx, type PageResult } from './layout.js';
+import { renderManagersOverviewCard, renderTeamsSection } from './pages-teams.js';
 import { avatar, companyBadge, escapeHtml, icon, scoreBadge, shortDate, timeAgo } from './theme.js';
 import { safeExternalHref, statusPillClass } from './pages-work.js';
 
@@ -56,27 +58,75 @@ export async function renderAudit(ctx: PageCtx): Promise<PageResult> {
 export async function renderPeople(ctx: PageCtx): Promise<PageResult> {
   const { basePath, db, now, todayIso, query } = ctx;
   const companyFilter = query.get('company')?.trim() || '';
+  const roleFilter =
+    query.get('role') === 'manager' || query.get('role') === 'member'
+      ? (query.get('role') as 'manager' | 'member')
+      : '';
+  const rawEditTeam = Number(query.get('editTeam') ?? '');
+  const editTeamId = Number.isInteger(rawEditTeam) && rawEditTeam > 0 ? rawEditTeam : null;
 
-  const [allPeople, contacts, syncStatus] = await Promise.all([
+  const [allPeople, contacts, syncStatus, teams] = await Promise.all([
     listPeopleWithLoad(db, todayIso),
     listContacts(db, companyFilter || undefined),
     getSlackRosterSyncStatus(db),
+    listTeamsWithMembers(db),
   ]);
 
-  const people = companyFilter
-    ? allPeople.filter((p) =>
-        (p.companies ?? []).some((c) => c.toLowerCase() === companyFilter.toLowerCase()),
-      )
-    : allPeople;
+  const isEffectiveManager = (p: (typeof allPeople)[number]): boolean =>
+    resolveIsDashboardManager({ email: p.email, person: p, config: ctx.config });
+
+  const people = allPeople.filter((p) => {
+    if (
+      companyFilter &&
+      !(p.companies ?? []).some((c) => c.toLowerCase() === companyFilter.toLowerCase())
+    ) {
+      return false;
+    }
+    if (roleFilter === 'manager' && !isEffectiveManager(p)) return false;
+    if (roleFilter === 'member' && isEffectiveManager(p)) return false;
+    return true;
+  });
+
+  const peopleUrl = (extra: { company?: string; role?: string }): string => {
+    const p = new URLSearchParams();
+    p.set('tab', 'people');
+    const c = extra.company !== undefined ? extra.company : companyFilter;
+    const r = extra.role !== undefined ? extra.role : roleFilter;
+    if (c) p.set('company', c);
+    if (r) p.set('role', r);
+    return `${basePath}?${p.toString()}`;
+  };
 
   const companyTabs = ['', ...COMPANIES]
     .map(
       (co) =>
-        `<a class="chip" href="${basePath}?tab=people${co ? `&company=${encodeURIComponent(co)}` : ''}"${
+        `<a class="chip" href="${peopleUrl({ company: co })}"${
           companyFilter.toLowerCase() === co.toLowerCase() ? ' aria-current="true"' : ''
         }>${escapeHtml(co || 'All companies')}</a>`,
     )
     .join('');
+
+  const roleTabs = [
+    { key: '', label: 'All roles' },
+    { key: 'manager', label: 'Managers only' },
+    { key: 'member', label: 'Members only' },
+  ]
+    .map(
+      (rt) =>
+        `<a class="chip" href="${peopleUrl({ role: rt.key })}"${
+          roleFilter === rt.key ? ' aria-current="true"' : ''
+        }>${escapeHtml(rt.label)}</a>`,
+    )
+    .join('');
+
+  const teamsByUser = new Map<string, Array<{ name: string; role: 'manager' | 'member' }>>();
+  for (const tm of teams) {
+    for (const m of tm.allMembers) {
+      const list = teamsByUser.get(m.slackUserId) ?? [];
+      list.push({ name: tm.name, role: m.role });
+      teamsByUser.set(m.slackUserId, list);
+    }
+  }
 
   const teamCards = people
     .map((p) => {
@@ -104,13 +154,20 @@ export async function renderPeople(ctx: PageCtx): Promise<PageResult> {
         customBadges.push(`<span class="pill pill-gray">${escapeHtml(p.pronouns)}</span>`);
       }
 
-      const isManagerUser = p.dashboardRole === 'manager' || p.isOwner;
+      const isManagerUser = isEffectiveManager(p);
       const roleBadge = isManagerUser
         ? `<span class="pill pill-red">${p.isOwner ? 'Owner / Manager' : 'Manager'}</span>`
         : p.isAdmin
           ? '<span class="pill">Slack Admin · Member</span>'
           : '<span class="pill pill-gray">Member</span>';
       const companyTags = (p.companies ?? []).map((co) => companyBadge(co)).join(' ');
+      const userTeams = teamsByUser.get(p.slackUserId) ?? [];
+      const userTeamTags = userTeams
+        .map(
+          (ut) =>
+            `<span class="pill ${ut.role === 'manager' ? 'pill-blue' : 'pill-gray'}">${escapeHtml(ut.name)}${ut.role === 'manager' ? ' Lead' : ''}</span>`,
+        )
+        .join(' ');
       const headlineRole = [p.roleTitle, p.department].filter(Boolean).join(' · ') || 'Team member';
       const slackStatusLine = p.statusText
         ? `<div class="sub">${escapeHtml([p.statusEmoji, p.statusText].filter(Boolean).join(' '))}</div>`
@@ -127,7 +184,7 @@ export async function renderPeople(ctx: PageCtx): Promise<PageResult> {
             <div class="profile-meta">${escapeHtml(headlineRole)}</div>
           </div>
         </div>
-        <div class="chips" style="margin:0">${companyTags || '<span class="pill pill-gray">Unassigned</span>'}</div>
+        <div class="chips" style="margin:0">${companyTags || '<span class="pill pill-gray">Unassigned</span>'} ${userTeamTags}</div>
         <div class="small" style="display:flex;flex-wrap:wrap;gap:8px;align-items:center;color:var(--muted)">
           ${p.email ? `<span>${escapeHtml(p.email)}</span><span>&middot;</span>` : ''}
           <span class="num" style="color:var(--ink);font-weight:700">${p.openTaskCount} open</span>
@@ -212,7 +269,12 @@ export async function renderPeople(ctx: PageCtx): Promise<PageResult> {
     body: `
     ${renderNotice(query, ctx.config)}
     ${scopeWarn}
-    <div class="chips">${companyTabs}</div>
+    ${renderManagersOverviewCard({ basePath, people: allPeople, teams, config: ctx.config })}
+    ${renderTeamsSection({ basePath, people: allPeople, teams, editTeamId })}
+    <div class="toolbar">
+      <div class="chips">${companyTabs}</div>
+      <div class="chips">${roleTabs}</div>
+    </div>
     <section class="card">
       <div class="card-head">
         <h2>Slack Workspace Profiles (${people.length})</h2>

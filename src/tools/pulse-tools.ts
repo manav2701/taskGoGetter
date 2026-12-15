@@ -26,6 +26,12 @@ import {
   listTasksFiltered,
   updateTaskLocalFields,
 } from '../db/repositories/tasks.js';
+import {
+  deleteTeam,
+  findTeamByName,
+  listTeamsWithMembers,
+  saveTeam,
+} from '../db/repositories/teams.js';
 import { getLatestSweepRun } from '../db/repositories/telemetry.js';
 import { recordAiUsage } from '../db/repositories/usage.js';
 import {
@@ -305,6 +311,45 @@ export const PULSE_TOOLS: PulseToolDefinition[] = [
         dayOfWeek: { type: 'integer', minimum: 0, maximum: 6 },
         dayOfMonth: { type: 'integer', minimum: 1, maximum: 31 },
         doneWhen: { type: 'string' },
+      },
+      required: ['action'],
+    },
+  },
+  {
+    name: 'list_teams',
+    description:
+      'List all separate Teams in Project Pulse along with each team\'s Team Managers, Members, company alignment, and open task count.',
+    inputSchema: {
+      type: 'object',
+      properties: {},
+    },
+  },
+  {
+    name: 'manage_team',
+    description:
+      'Create, update, or delete a separate Team, assigning multiple Team Managers and Members (and optionally granting Dashboard Manager access to Team Managers).',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        action: { type: 'string', enum: ['save', 'delete'] },
+        teamId: { type: 'integer', description: 'Optional existing team ID to edit or delete.' },
+        name: { type: 'string', description: 'Team name (e.g. "Growth & Partnerships", "Fractur Engineering").' },
+        description: { type: 'string', description: 'Optional team focus or remit.' },
+        company: { type: 'string', enum: [...COMPANIES], description: 'Optional company affiliation.' },
+        managers: {
+          type: 'array',
+          items: { type: 'string' },
+          description: 'Names, emails, or Slack IDs of one or more Team Managers.',
+        },
+        members: {
+          type: 'array',
+          items: { type: 'string' },
+          description: 'Names, emails, or Slack IDs of team members.',
+        },
+        grantDashboardManager: {
+          type: 'boolean',
+          description: 'When true (default), assigned Team Managers also receive Dashboard Manager role.',
+        },
       },
       required: ['action'],
     },
@@ -1228,6 +1273,74 @@ export async function executePulseTool(
         return { prose: `Deleted recurring rule #${ruleId}.`, data: { ruleId, deleted: true } };
       }
       throw new Error(`Unsupported recurring action "${action}".`);
+    }
+
+    case 'list_teams': {
+      const teams = await listTeamsWithMembers(ctx.db);
+      const summary = teams
+        .map(
+          (t) =>
+            `${t.name}${t.company ? ` (${t.company})` : ''}: Managers [${t.managers.map((m) => m.displayName).join(', ') || 'None'}], Members [${t.members.map((m) => m.displayName).join(', ') || 'None'}], ${t.openTaskCount} open task(s)`,
+        )
+        .join(' | ');
+      return {
+        prose: teams.length > 0 ? `Found ${teams.length} team(s): ${summary}` : 'No separate teams created yet.',
+        data: { teams },
+      };
+    }
+
+    case 'manage_team': {
+      const action = String(rawArgs.action ?? 'save');
+      if (action === 'delete') {
+        let targetId = Number(rawArgs.teamId);
+        if (!Number.isInteger(targetId) || targetId <= 0) {
+          const byName = typeof rawArgs.name === 'string' ? await findTeamByName(ctx.db, rawArgs.name) : null;
+          if (!byName) throw new Error('Provide a valid teamId or team name to delete.');
+          targetId = byName.id;
+        }
+        const ok = await deleteTeam(ctx.db, targetId);
+        return {
+          prose: ok ? `Deleted team #${targetId}.` : `Team #${targetId} not found.`,
+          data: { deleted: ok, teamId: targetId },
+        };
+      }
+
+      const name = typeof rawArgs.name === 'string' ? rawArgs.name.trim() : '';
+      if (!name) throw new Error('Team name is required.');
+
+      const resolveList = async (rawList: unknown): Promise<string[]> => {
+        if (!Array.isArray(rawList)) return [];
+        const ids: string[] = [];
+        for (const item of rawList) {
+          if (typeof item !== 'string' || !item.trim()) continue;
+          const r = await resolvePersonId(ctx, item.trim());
+          if (r.error) throw new Error(r.error);
+          if (r.userId) ids.push(r.userId);
+        }
+        return ids;
+      };
+
+      const managerIds = rawArgs.managers !== undefined ? await resolveList(rawArgs.managers) : undefined;
+      const memberIds = rawArgs.members !== undefined ? await resolveList(rawArgs.members) : undefined;
+      const company =
+        typeof rawArgs.company === 'string' && rawArgs.company.trim()
+          ? normalizeCompanyName(rawArgs.company)
+          : null;
+
+      const team = await saveTeam(ctx.db, {
+        id: Number.isInteger(Number(rawArgs.teamId)) ? Number(rawArgs.teamId) : undefined,
+        name,
+        description: typeof rawArgs.description === 'string' ? rawArgs.description : undefined,
+        company,
+        managerIds,
+        memberIds,
+        grantDashboardManager: rawArgs.grantDashboardManager !== false,
+      });
+
+      return {
+        prose: `Saved team "${team.name}" with ${team.managers.length} manager(s) (${team.managers.map((m) => m.displayName).join(', ') || 'none'}) and ${team.members.length} member(s).`,
+        data: { team },
+      };
     }
 
     default:

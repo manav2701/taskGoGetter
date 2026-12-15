@@ -1,5 +1,6 @@
 import { listLeaveEntries } from '../db/repositories/leave.js';
 import { listPeopleWithLoad } from '../db/repositories/people.js';
+import { listTeamsWithMembers } from '../db/repositories/teams.js';
 import {
   addCalendarDays,
   diffCalendarDays,
@@ -37,12 +38,14 @@ export async function renderLeaveTracker(ctx: PageCtx): Promise<PageResult> {
   const { basePath, db, todayIso, query } = ctx;
   const view = query.get('view') === 'list' ? 'list' : 'calendar';
   const companyFilter = query.get('company')?.trim() || '';
+  const teamIdParam = Number(query.get('team') ?? '');
+  const teamFilter = Number.isInteger(teamIdParam) && teamIdParam > 0 ? teamIdParam : 0;
   const personFilter = query.get('person')?.trim() || '';
   const { year, month } = parseYearMonth(query.get('month'), todayIso);
   const { ymStr, firstOfMonth, lastOfMonth, daysInMonth } = monthDateBounds(year, month);
   const monthLabel = `${MONTH_NAMES[month - 1] ?? ymStr} ${year}`;
 
-  const [people, monthEntries] = await Promise.all([
+  const [people, rawMonthEntries, teams] = await Promise.all([
     listPeopleWithLoad(db, todayIso),
     listLeaveEntries(db, {
       startDate: firstOfMonth,
@@ -50,7 +53,16 @@ export async function renderLeaveTracker(ctx: PageCtx): Promise<PageResult> {
       company: companyFilter || undefined,
       slackUserId: personFilter || undefined,
     }),
+    listTeamsWithMembers(db),
   ]);
+
+  const activeTeam = teamFilter ? teams.find((t) => t.id === teamFilter) ?? null : null;
+  const teamMemberIds = activeTeam
+    ? new Set(activeTeam.allMembers.map((m) => m.slackUserId))
+    : null;
+  const monthEntries = teamMemberIds
+    ? rawMonthEntries.filter((e) => teamMemberIds.has(e.slackUserId))
+    : rawMonthEntries;
 
   const activeEntries = monthEntries.filter(
     (e) => e.status !== 'Cancelled' && e.status !== 'Rejected',
@@ -78,6 +90,7 @@ export async function renderLeaveTracker(ctx: PageCtx): Promise<PageResult> {
     p.set('view', view);
     p.set('month', ymStr);
     if (companyFilter) p.set('company', companyFilter);
+    if (teamFilter) p.set('team', String(teamFilter));
     if (personFilter) p.set('person', personFilter);
     for (const [k, v] of Object.entries(extra)) {
       if (v) p.set(k, v);
@@ -114,6 +127,13 @@ export async function renderLeaveTracker(ctx: PageCtx): Promise<PageResult> {
         `<option value="${escapeHtml(p.slackUserId)}"${
           p.slackUserId === personFilter ? ' selected' : ''
         }>${escapeHtml(p.displayName)}${p.companies?.length ? ` (${escapeHtml(p.companies.join('/'))})` : ''}</option>`,
+    )
+    .join('');
+
+  const teamFilterOptions = teams
+    .map(
+      (t) =>
+        `<option value="${t.id}"${t.id === teamFilter ? ' selected' : ''}>${escapeHtml(t.name)}</option>`,
     )
     .join('');
 
@@ -304,6 +324,7 @@ export async function renderLeaveTracker(ctx: PageCtx): Promise<PageResult> {
         <input type="hidden" name="view" value="${view}">
         <input type="hidden" name="month" value="${escapeHtml(ymStr)}">
         <input type="hidden" name="company" value="${escapeHtml(companyFilter)}">
+        ${teams.length > 0 ? `<select name="team" aria-label="Filter by team"><option value="">All teams</option>${teamFilterOptions}</select>` : ''}
         <select name="person" aria-label="Filter by employee"><option value="">All people</option>${personOptions}</select>
         <button type="submit" class="btn secondary small">Filter</button>
       </form>

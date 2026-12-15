@@ -10,6 +10,7 @@ import {
   listTaskComments,
   listTasksFiltered,
 } from '../db/repositories/tasks.js';
+import { listTeamsWithMembers } from '../db/repositories/teams.js';
 import { getLatestTaskVerdict, getLatestVerdictsForTasks } from '../db/repositories/verdicts.js';
 import { countWorkdaysBetween, getLocalParts } from '../engine/dates.js';
 import { computeTargetRung } from '../engine/ladder.js';
@@ -211,16 +212,25 @@ export async function renderTaskDetailHtml(input: {
   todayIso: string;
 }): Promise<string> {
   const { db, basePath, taskId, backUrl, todayIso } = input;
-  const [task, people, comments, latestVerdict, proofs] = await Promise.all([
+  const [task, people, comments, latestVerdict, proofs, teams] = await Promise.all([
     getTaskById(db, taskId),
     listPeopleWithLoad(db, todayIso),
     listTaskComments(db, taskId),
     getLatestTaskVerdict(db, taskId),
     listProofsForTask(db, taskId),
+    listTeamsWithMembers(db),
   ]);
   if (!task) {
     return '<div class="notice warn">Task not found.</div>';
   }
+
+  const teamOpts = teams
+    .map(
+      (tm) =>
+        `<option value="${tm.id}"${task.teamId === tm.id ? ' selected' : ''}>${escapeHtml(tm.name)}</option>`,
+    )
+    .join('');
+  const activeTaskTeam = task.teamId ? teams.find((tm) => tm.id === task.teamId) ?? null : null;
 
   const ownerOpts = people
     .map(
@@ -300,6 +310,7 @@ export async function renderTaskDetailHtml(input: {
     <div style="display:flex;flex-wrap:wrap;gap:8px;align-items:center;justify-content:space-between">
       <div class="inline-form">
         ${companyBadge(task.company)}
+        ${activeTaskTeam ? `<span class="pill pill-gray">Team: ${escapeHtml(activeTaskTeam.name)}</span>` : ''}
         ${priorityBadge(task.priority)}
         <span class="pill ${statusPillClass(task.status)}">${escapeHtml(task.status)}</span>
         ${latestVerdict ? scoreBadge(latestVerdict.aiScore, latestVerdict.confidence) : ''}
@@ -317,6 +328,7 @@ export async function renderTaskDetailHtml(input: {
       <label class="f">Title<input type="text" name="title" value="${escapeHtml(task.title)}" required maxlength="200"></label>
       <div class="dlg-grid">
         <label class="f">Company<select name="company"><option value="">General</option>${companyOpts}</select></label>
+        <label class="f">Team<select name="teamId"><option value="">No team</option>${teamOpts}</select></label>
         <label class="f">Owner<select name="ownerSlackId"><option value="">Unassigned</option>${ownerOpts}</select></label>
         <label class="f">Due date<input type="date" name="dueDate" value="${escapeHtml(task.dueDate ?? '')}"></label>
         <label class="f">Status<select name="status">${statusOpts}</select></label>
@@ -438,12 +450,15 @@ export async function renderBoard(ctx: PageCtx): Promise<PageResult> {
   const groupBy = query.get('group') === 'company' ? 'company' : query.get('group') === 'status' ? 'status' : 'owner';
   const filter = FILTERS.some((f) => f.key === query.get('filter')) ? query.get('filter')! : 'all';
   const companyFilter = query.get('company')?.trim() || '';
+  const teamIdParam = Number(query.get('team') ?? '');
+  const teamFilter = Number.isInteger(teamIdParam) && teamIdParam > 0 ? teamIdParam : 0;
   const searchQuery = query.get('q')?.trim() || '';
   const directTaskId = query.get('task')?.trim() || '';
 
-  const [tasks, people, blockedEpisodes] = await Promise.all([
+  const [tasks, people, blockedEpisodes, teams] = await Promise.all([
     listTasksFiltered(db, {
       company: companyFilter || undefined,
+      teamId: teamFilter || undefined,
       includeDone: filter === 'done' || view === 'kanban',
       overdueOnly: filter === 'overdue',
       status: filter === 'blocked' ? 'Blocked' : undefined,
@@ -453,6 +468,7 @@ export async function renderBoard(ctx: PageCtx): Promise<PageResult> {
     }),
     listPeopleWithLoad(db, todayIso),
     listOpenBlockedEpisodes(db),
+    listTeamsWithMembers(db),
   ]);
 
   const visible =
@@ -479,6 +495,7 @@ export async function renderBoard(ctx: PageCtx): Promise<PageResult> {
     p.set('group', groupBy);
     if (filter !== 'all') p.set('filter', filter);
     if (companyFilter) p.set('company', companyFilter);
+    if (teamFilter) p.set('team', String(teamFilter));
     if (searchQuery) p.set('q', searchQuery);
     for (const [k, v] of Object.entries(extra)) {
       if (v) p.set(k, v);
@@ -615,6 +632,18 @@ export async function renderBoard(ctx: PageCtx): Promise<PageResult> {
     )
     .join('');
 
+  const teamChips = teams.length > 0
+    ? [
+        `<a class="chip" href="${boardLink({ team: '' })}"${teamFilter === 0 ? ' aria-current="true"' : ''}>All teams</a>`,
+        ...teams.map(
+          (tm) =>
+            `<a class="chip" href="${boardLink({ team: String(tm.id) })}"${
+              teamFilter === tm.id ? ' aria-current="true"' : ''
+            }>${escapeHtml(tm.name)}</a>`,
+        ),
+      ].join('')
+    : '';
+
   const filterChips = FILTERS.map(
     (f) =>
       `<a class="chip" href="${boardLink({ filter: f.key })}"${
@@ -624,7 +653,10 @@ export async function renderBoard(ctx: PageCtx): Promise<PageResult> {
 
   const viewBar = `
   <div class="toolbar">
-    <div class="chips">${companyChips}</div>
+    <div style="display:flex;flex-wrap:wrap;gap:8px;align-items:center">
+      <div class="chips">${companyChips}</div>
+      ${teamChips ? `<div class="chips">${teamChips}</div>` : ''}
+    </div>
     <div class="chips">
       <a class="chip" href="${boardLink({ view: 'list' })}"${view === 'list' ? ' aria-current="true"' : ''}>${icon('list', 14)}<span>List</span></a>
       <a class="chip" href="${boardLink({ view: 'kanban' })}"${view === 'kanban' ? ' aria-current="true"' : ''}>${icon('columns', 14)}<span>Kanban</span></a>
@@ -645,6 +677,7 @@ export async function renderBoard(ctx: PageCtx): Promise<PageResult> {
       <input type="hidden" name="group" value="${groupBy}">
       <input type="hidden" name="filter" value="${filter}">
       <input type="hidden" name="company" value="${escapeHtml(companyFilter)}">
+      ${teamFilter ? `<input type="hidden" name="team" value="${teamFilter}">` : ''}
       <input type="text" name="q" value="${escapeHtml(searchQuery)}" placeholder="Search tasks…">
       <button type="submit" class="btn secondary small">${icon('search', 14)}<span>Search</span></button>
     </form>

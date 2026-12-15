@@ -100,6 +100,15 @@ export function renderNotice(query: URLSearchParams, config: AppConfig): string 
     case 'roster_synced':
       text = `Synced ${n} Slack user profile${n === 1 ? '' : 's'} into Pulse.`;
       break;
+    case 'managers_updated':
+      text = 'Dashboard Manager roles updated — changes apply immediately.';
+      break;
+    case 'team_saved':
+      text = 'Team saved with assigned managers and members.';
+      break;
+    case 'team_deleted':
+      text = 'Team removed (existing tasks remain in Pulse).';
+      break;
     case 'roster_sync_err':
       tone = 'warn';
       text = 'Could not sync all Slack profiles right now. Check Slack bot scopes or Health logs.';

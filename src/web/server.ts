@@ -49,6 +49,7 @@ import {
 import { listProofsForTask } from '../db/repositories/proofs.js';
 import { saveAiSettings } from '../db/repositories/settings.js';
 import { addTaskComment, getTaskById, updateTaskLocalFields } from '../db/repositories/tasks.js';
+import { deleteTeam, saveTeam, setDashboardManagersBulk } from '../db/repositories/teams.js';
 import { getLatestSweepRun, recordAppEvent } from '../db/repositories/telemetry.js';
 import { recordAiUsage } from '../db/repositories/usage.js';
 import { getLocalParts, isValidIsoDate, monthDateBounds, parseYearMonth } from '../engine/dates.js';
@@ -1062,6 +1063,8 @@ export function createHttpHandler(deps: HttpHandlerDeps) {
             : 'normal';
           const description = (form.get('description') ?? '').trim() || null;
           const doneWhen = (form.get('doneWhen') ?? '').trim() || null;
+          const teamIdRaw = Number(form.get('teamId') ?? '');
+          const teamId = Number.isInteger(teamIdRaw) && teamIdRaw > 0 ? teamIdRaw : null;
 
           await deps.listRepo.updateTaskCells(task.slackListId, task.slackItemId, {
             title,
@@ -1075,6 +1078,7 @@ export function createHttpHandler(deps: HttpHandlerDeps) {
           await updateTaskLocalFields(db, task.slackItemId, {
             title,
             company,
+            teamId,
             ownerSlackId,
             dueDate,
             status,
@@ -1489,28 +1493,88 @@ export function createHttpHandler(deps: HttpHandlerDeps) {
           const form = await readFormBody(req);
           const userId = form.get('userId')?.trim() ?? '';
           if (userId) {
-            const companies = form
-              .getAll('companies')
-              .map((c) => normalizeCompanyName(c))
-              .filter((c): c is string => Boolean(c));
-            const roleTitle = form.get('roleTitle')?.trim() || null;
-            const phone = form.get('phone')?.trim() || null;
-            const altEmails = (form.get('altEmails') ?? '')
-              .split(',')
-              .map((e) => e.trim().toLowerCase())
-              .filter(Boolean);
             const rawRole = form.get('dashboardRole')?.trim();
             const dashboardRole: DashboardRole | undefined =
               rawRole === 'manager' || rawRole === 'member' ? rawRole : undefined;
-            await setPersonProfile(db, userId, {
-              companies,
-              roleTitle,
-              phone,
-              altEmails,
-              ...(dashboardRole ? { dashboardRole } : {}),
+            if (form.get('preserveMeta') === '1') {
+              await setPersonProfile(db, userId, {
+                ...(dashboardRole ? { dashboardRole } : {}),
+              });
+            } else {
+              const companies = form
+                .getAll('companies')
+                .map((c) => normalizeCompanyName(c))
+                .filter((c): c is string => Boolean(c));
+              const roleTitle = form.get('roleTitle')?.trim() || null;
+              const phone = form.get('phone')?.trim() || null;
+              const altEmails = (form.get('altEmails') ?? '')
+                .split(',')
+                .map((e) => e.trim().toLowerCase())
+                .filter(Boolean);
+              await setPersonProfile(db, userId, {
+                companies,
+                roleTitle,
+                phone,
+                altEmails,
+                ...(dashboardRole ? { dashboardRole } : {}),
+              });
+            }
+          }
+          const notice = form.get('preserveMeta') === '1' ? 'managers_updated' : 'contacts_saved';
+          redirect(res, `${basePath}?tab=people&notice=${notice}&n=1`);
+          return;
+        }
+
+        if (method === 'POST' && subPath === '/people/managers') {
+          const form = await readFormBody(req);
+          const managerUserIds = form.getAll('managerIds').map((v) => v.trim()).filter(Boolean);
+          const revokeUnchecked = form.get('revokeUnchecked') === '1';
+          const result = await setDashboardManagersBulk(db, { managerUserIds, revokeUnchecked });
+          await recordAppEvent(db, {
+            level: 'info',
+            category: 'rbac',
+            message: `${actorId} updated dashboard managers (+${result.promotedCount}, -${result.revokedCount}).`,
+          });
+          redirect(res, `${basePath}?tab=people&notice=managers_updated#managers-panel`);
+          return;
+        }
+
+        if (method === 'POST' && subPath === '/teams/save') {
+          const form = await readFormBody(req);
+          const teamIdRaw = Number(form.get('teamId') ?? '');
+          const name = (form.get('name') ?? '').trim();
+          if (name) {
+            const team = await saveTeam(db, {
+              id: Number.isInteger(teamIdRaw) && teamIdRaw > 0 ? teamIdRaw : undefined,
+              name,
+              description: form.get('description'),
+              company: normalizeCompanyName(form.get('company')),
+              managerIds: form.getAll('managerIds'),
+              memberIds: form.getAll('memberIds'),
+              grantDashboardManager: form.get('grantDashboardManager') === '1',
+            });
+            await recordAppEvent(db, {
+              level: 'info',
+              category: 'teams',
+              message: `${actorId} saved team "${team.name}" (${team.managers.length} managers, ${team.members.length} members).`,
             });
           }
-          redirect(res, `${basePath}?tab=people&notice=contacts_saved&n=1`);
+          redirect(res, `${basePath}?tab=people&notice=team_saved#teams-directory`);
+          return;
+        }
+
+        if (method === 'POST' && subPath === '/teams/delete') {
+          const form = await readFormBody(req);
+          const teamId = Number(form.get('teamId') ?? '');
+          if (Number.isInteger(teamId) && teamId > 0) {
+            await deleteTeam(db, teamId);
+            await recordAppEvent(db, {
+              level: 'info',
+              category: 'teams',
+              message: `${actorId} deleted team #${teamId}.`,
+            });
+          }
+          redirect(res, `${basePath}?tab=people&notice=team_deleted#teams-directory`);
           return;
         }
 

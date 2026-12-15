@@ -17,6 +17,7 @@ interface TaskRow {
   status: TaskStatus;
   done_when: string | null;
   company: string | null;
+  team_id: number | string | null;
   priority: string | null;
   description: string | null;
   subtasks: unknown;
@@ -84,6 +85,7 @@ function mapTaskRow(row: TaskRow): TaskRecord {
     status: row.status,
     doneWhen: row.done_when,
     company: row.company ?? null,
+    teamId: row.team_id !== null && row.team_id !== undefined ? Number(row.team_id) : null,
     priority: normalizePriority(row.priority),
     description: row.description ?? null,
     subtasks: normalizeSubtasks(row.subtasks),
@@ -100,7 +102,7 @@ function mapTaskRow(row: TaskRow): TaskRecord {
 const TASK_COLUMNS = `
   slack_list_id, slack_item_id, title, owner_slack_id,
   TO_CHAR(due_date, 'YYYY-MM-DD') AS due_date,
-  status, done_when, company, priority, description, subtasks, tags,
+  status, done_when, company, team_id, priority, description, subtasks, tags,
   proof_link, proof_file_ids,
   created_by, created_at, updated_at, archived
 `;
@@ -114,12 +116,12 @@ export async function upsertTasks(db: SqlExecutor, inputs: UpsertTaskInput[]): P
         `
         INSERT INTO tasks (
           slack_list_id, slack_item_id, title, owner_slack_id,
-          due_date, status, done_when, company, priority, description, subtasks, tags,
+          due_date, status, done_when, company, team_id, priority, description, subtasks, tags,
           proof_link, proof_file_ids, created_by, updated_at, archived
         )
         VALUES (
-          $1, $2, $3, $4, $5::date, $6, $7, $8, $9, $10, $11::jsonb, $12::jsonb,
-          $13, $14::jsonb, $15, NOW(), FALSE
+          $1, $2, $3, $4, $5::date, $6, $7, $8, $9, $10, $11, $12::jsonb, $13::jsonb,
+          $14, $15::jsonb, $16, NOW(), FALSE
         )
         ON CONFLICT (slack_item_id) DO UPDATE SET
           slack_list_id = EXCLUDED.slack_list_id,
@@ -129,7 +131,8 @@ export async function upsertTasks(db: SqlExecutor, inputs: UpsertTaskInput[]): P
           status = EXCLUDED.status,
           done_when = EXCLUDED.done_when,
           company = COALESCE(EXCLUDED.company, tasks.company),
-          priority = CASE WHEN $16 THEN EXCLUDED.priority ELSE tasks.priority END,
+          team_id = COALESCE(EXCLUDED.team_id, tasks.team_id),
+          priority = CASE WHEN $17 THEN EXCLUDED.priority ELSE tasks.priority END,
           description = COALESCE(EXCLUDED.description, tasks.description),
           subtasks = CASE
             WHEN jsonb_array_length(EXCLUDED.subtasks) > 0 THEN EXCLUDED.subtasks
@@ -156,6 +159,7 @@ export async function upsertTasks(db: SqlExecutor, inputs: UpsertTaskInput[]): P
           item.status,
           item.doneWhen,
           item.company ?? null,
+          item.teamId ?? null,
           item.priority ?? 'normal',
           item.description ?? null,
           JSON.stringify(item.subtasks ?? []),
@@ -223,6 +227,7 @@ export async function listTasksFiltered(
   db: SqlExecutor,
   filters: {
     company?: string;
+    teamId?: number;
     ownerSlackId?: string;
     status?: TaskStatus;
     priority?: TaskPriority;
@@ -248,6 +253,10 @@ export async function listTasksFiltered(
   if (filters.company) {
     params.push(filters.company);
     conditions.push(`LOWER(COALESCE(company, '')) = LOWER($${params.length})`);
+  }
+  if (filters.teamId && Number.isFinite(filters.teamId)) {
+    params.push(filters.teamId);
+    conditions.push(`team_id = $${params.length}`);
   }
   if (filters.ownerSlackId) {
     params.push(filters.ownerSlackId);
@@ -301,6 +310,7 @@ export async function updateTaskLocalFields(
     status: TaskStatus;
     doneWhen: string | null;
     company: string | null;
+    teamId: number | null;
     priority: TaskPriority;
     description: string | null;
     subtasks: TaskSubtask[];
@@ -335,6 +345,10 @@ export async function updateTaskLocalFields(
   if (patch.company !== undefined) {
     params.push(patch.company);
     sets.push(`company = $${params.length}`);
+  }
+  if (patch.teamId !== undefined) {
+    params.push(patch.teamId);
+    sets.push(`team_id = $${params.length}`);
   }
   if (patch.priority !== undefined) {
     params.push(patch.priority);

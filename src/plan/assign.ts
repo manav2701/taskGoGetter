@@ -21,6 +21,7 @@ export interface PlanRowInput {
   dueDate: string;
   doneWhen: string;
   company?: string | null;
+  teamId?: number | null;
   priority?: TaskPriority;
   description?: string;
   subtasks?: string[];
@@ -33,6 +34,7 @@ export interface ValidatedPlanRow {
   dueDate: string;
   doneWhen: string;
   company: string | null;
+  teamId?: number | null;
   priority: TaskPriority;
   description: string | null;
   subtasks: TaskSubtask[];
@@ -105,6 +107,7 @@ export function validatePlanRows(
         dueDate: due,
         doneWhen,
         company,
+        teamId: raw.teamId ?? null,
         priority,
         description,
         subtasks: buildSubtasksFromStrings(subtaskTitles),
@@ -136,6 +139,7 @@ export interface CreatedTask {
   ownerSlackId: string;
   dueDate: string;
   company: string | null;
+  teamId?: number | null;
   priority: TaskPriority;
 }
 
@@ -183,6 +187,7 @@ export async function createAndNotifyTasks(deps: {
           status: 'Not started',
           doneWhen: row.doneWhen,
           company: row.company,
+          teamId: row.teamId ?? null,
           priority: row.priority,
           description: row.description,
           subtasks: row.subtasks,
@@ -199,6 +204,7 @@ export async function createAndNotifyTasks(deps: {
         ownerSlackId: row.ownerSlackId,
         dueDate: row.dueDate,
         company: row.company,
+        teamId: row.teamId ?? null,
         priority: row.priority,
       });
     } catch (error) {

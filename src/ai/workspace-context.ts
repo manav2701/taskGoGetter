@@ -3,6 +3,7 @@ import { listContacts } from '../db/repositories/contacts.js';
 import { listLeaveEntries } from '../db/repositories/leave.js';
 import { listPeopleWithLoad, type PersonWithLoad } from '../db/repositories/people.js';
 import { listOpenTasks } from '../db/repositories/tasks.js';
+import { listTeamsWithMembers } from '../db/repositories/teams.js';
 import { COMPANIES } from '../types/domain.js';
 
 export interface WorkspaceActorHint {
@@ -70,14 +71,16 @@ export async function buildWorkspaceKnowledgePrompt(input: {
   actor?: WorkspaceActorHint;
 }): Promise<string> {
   const { db, timeZone, todayIso, actor } = input;
-  const [people, contacts, openTasks, leaves] = await Promise.all([
+  const [people, contacts, openTasks, leaves, teams] = await Promise.all([
     listPeopleWithLoad(db, todayIso),
     listContacts(db),
     listOpenTasks(db),
     listLeaveEntries(db, { startDate: todayIso, limit: 60 }).catch(() => []),
+    listTeamsWithMembers(db).catch(() => []),
   ]);
 
   const peopleById = new Map(people.map((p) => [p.slackUserId, p]));
+  const teamsById = new Map(teams.map((t) => [t.id, t]));
   const activeActor = resolveActorFromLoadedPeople(people, actor);
 
   const formatPersonLine = (p: PersonWithLoad): string => {
@@ -139,7 +142,8 @@ export async function buildWorkspaceKnowledgePrompt(input: {
     const ownerName = t.ownerSlackId
       ? (peopleById.get(t.ownerSlackId)?.displayName ?? t.ownerSlackId)
       : 'Unassigned';
-    return `- [${t.slackItemId}] ${t.company ? `[${t.company}] ` : ''}${t.title} | owner=${ownerName} | status=${t.status} | pri=${t.priority ?? 'normal'} | due=${t.dueDate ?? 'none'}${t.doneWhen ? ` | doneWhen="${t.doneWhen.slice(0, 90)}"` : ''}`;
+    const teamName = t.teamId ? teamsById.get(t.teamId)?.name : null;
+    return `- [${t.slackItemId}] ${t.company ? `[${t.company}] ` : ''}${teamName ? `[Team: ${teamName}] ` : ''}${t.title} | owner=${ownerName} | status=${t.status} | pri=${t.priority ?? 'normal'} | due=${t.dueDate ?? 'none'}${t.doneWhen ? ` | doneWhen="${t.doneWhen.slice(0, 90)}"` : ''}`;
   });
 
   const sections: string[] = [
@@ -172,6 +176,18 @@ export async function buildWorkspaceKnowledgePrompt(input: {
       ? `TEAM SLACK PROFILES & DUTIES (${people.length}):\n${peopleLines.join('\n')}`
       : 'TEAM SLACK PROFILES: None synced yet.',
   );
+
+  if (teams.length > 0) {
+    sections.push(
+      `SEPARATE TEAMS & TEAM MANAGERS (${teams.length}):\n${teams
+        .map((t) => {
+          const mgrs = t.managers.map((m) => m.displayName).join(', ') || 'None';
+          const mems = t.members.map((m) => m.displayName).join(', ') || 'None';
+          return `- [team#${t.id}] ${t.name}${t.company ? ` (${t.company})` : ''} | openTasks=${t.openTaskCount} | managers=[${mgrs}] | members=[${mems}]${t.description ? ` | desc="${t.description.slice(0, 120)}"` : ''}`;
+        })
+        .join('\n')}`,
+    );
+  }
 
   const activeLeaves = leaves.filter((l) => l.status === 'Approved' || l.status === 'Pending');
   if (activeLeaves.length > 0) {
