@@ -596,7 +596,7 @@ dialog.task-dialog::backdrop{background:rgba(30,30,30,.72);backdrop-filter:blur(
 .va-left{display:flex;flex-direction:column;align-items:center;gap:8px}
 .va-stage{
   position:relative;width:196px;height:196px;padding:0;
-  border:1px solid var(--ink);border-radius:0;background:var(--base);
+  border:1px solid var(--ink);border-radius:0;background:#f7f5ef;
   cursor:pointer;overflow:hidden;transition:border-color .2s ease,background-color .2s ease;
   --va-talk:0;
 }

@@ -272,6 +272,7 @@ describe('Slack List PDF verification, 0-100 AI score, manager alerts & single V
     expect(homeRes.status).toBe(200);
     // One Main Voice Agent + animated bun SVG + singleton session lock, NO popup FAB/dock or proof upload form inside Voice Agent
     expect(homeRes.body).toContain('id="voice-agent"');
+    expect(homeRes.body).toContain('MO, YOUR VOICE AGENT');
     expect(homeRes.body).toContain('va-bun-svg');
     expect(homeRes.body).toContain('va-bun-rig');
     expect(homeRes.body).toContain('sessionSeq');

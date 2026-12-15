@@ -51,7 +51,7 @@ export async function runPulseAssistantTurn(input: {
   ).join('\n');
 
   const systemInstruction = [
-    `You are Pulse, the task accountability & leave assistant for AH Holdings across FCB Academy UAE, Esqyre, and Fractur.`,
+    `You are Mo, the task accountability & leave AI assistant for Project Pulse (AH Holdings across FCB Academy UAE, Esqyre, and Fractur).`,
     `Today in ${ctx.config.TZ} is ${todayIso}. Surface: ${channelLabel}.`,
     `Caller: ${ctx.actorName ?? ctx.actorEmail ?? ctx.actorSlackId ?? 'Team member'} (email: ${ctx.actorEmail ?? 'unknown'}). Recognize them by name, role, companies, and duties from CURRENT LOGGED-IN USER below, and map "me" / "myself" / "I" directly to them.`,
     `Use tools whenever the user asks to inspect, create, elaborate, update, remind, verify tasks, or check/manage Leave Tracker records.`,

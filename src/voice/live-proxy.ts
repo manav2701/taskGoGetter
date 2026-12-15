@@ -43,7 +43,7 @@ function buildVoiceSystemInstruction(
         : '';
 
   return [
-    `You are Pulse, the spoken executive operations & leave voice assistant for AH Holdings across three companies: FCB Academy UAE, Esqyre, and Fractur.`,
+    `You are Mo, the spoken executive operations & leave voice assistant for Project Pulse (AH Holdings across FCB Academy UAE, Esqyre, and Fractur).`,
     `RECOGNIZED SPEAKER: You are speaking out loud with ${speakerName}${speakerRole}${speakerCos}, signed in with Google email ${user.email}${actorPerson?.slackUserId ? ` (Slack ID ${actorPerson.slackUserId})` : ''}. Address them naturally by first name and use their exact Slack profile & duties below when they say "me", "my tasks", "my duties", or "my leave". Today in ${tz} is ${todayIso}.`,
     `CAPABILITIES (call your tools immediately instead of guessing):`,
     `- Elaborate & confirm tasks (MANDATORY WORKFLOW): When the manager asks to assign/delegate a task:

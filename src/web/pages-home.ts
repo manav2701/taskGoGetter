@@ -201,14 +201,14 @@ function renderPlanReview(
 
 function renderMainVoiceAgent(): string {
   return `
-  <section class="browser-box" id="voice-agent" aria-label="Pulse Voice Agent">
+  <section class="browser-box" id="voice-agent" aria-label="Mo, your voice agent">
     <div class="browser-bar">
-      <span class="browser-title">MAIN VOICE AGENT // LIVE GEMINI AUDIO</span>
+      <span class="browser-title">MO, YOUR VOICE AGENT // LIVE GEMINI AUDIO</span>
       <span class="pill" id="va-mood-pill" style="font-size:11px;padding:2px 8px">IDLE</span>
     </div>
     <div class="va-studio-body">
       <div class="va-left">
-        <button type="button" class="va-stage" id="va-orb" data-mood="idle" aria-label="Start or stop live Voice Agent">
+        <button type="button" class="va-stage" id="va-orb" data-mood="idle" aria-label="Start or stop Mo live Voice Agent">
           ${VOICE_AVATAR_SVG}
         </button>
         <button type="button" class="btn small" id="va-toggle-btn">Start Live Voice</button>
@@ -216,14 +216,14 @@ function renderMainVoiceAgent(): string {
       </div>
       <div class="va-right">
         <div class="va-status-row">
-          <span id="va-state" class="small" style="font-weight:700">Click the avatar or Start Live Voice to talk</span>
+          <span id="va-state" class="small" style="font-weight:700">Click Mo or Start Live Voice to talk</span>
           <span class="muted small">Proofs are uploaded in Slack</span>
         </div>
         <div class="va-log" id="va-log">
-          <p class="va-msg pulse">Hi! Ask me to delegate &amp; elaborate tasks, check FCB Academy / Esqyre / Fractur schedules, send Slack reminders, or inspect AI scores out of 100. Work proof files must be attached directly in Slack.</p>
+          <p class="va-msg pulse">Hi, I&#39;m Mo! Ask me to delegate &amp; elaborate tasks, check FCB Academy / Esqyre / Fractur schedules, send Slack reminders, or inspect AI scores out of 100. Work proof files must be attached directly in Slack.</p>
         </div>
         <form class="va-form" id="va-form">
-          <input type="text" id="va-input" placeholder="Speak live or type a command to Pulse…" autocomplete="off">
+          <input type="text" id="va-input" placeholder="Speak live or type a command to Mo…" autocomplete="off">
           <button type="submit" class="btn small">Send</button>
         </form>
       </div>
@@ -259,7 +259,7 @@ function renderComposer(ctx: PageCtx, people: PersonWithLoad[]): string {
         <button type="button" class="example" data-example="${escapeHtml(ex2)}">Try: Fractur audit</button>
       </div>
       <div class="composer-bar">
-        <span class="rec-status">Prefer voice? Speak to the Main Voice Agent beside this panel.</span>
+        <span class="rec-status">Prefer voice? Talk to Mo beside this panel.</span>
         <button class="btn big" type="submit" data-draft-submit>Elaborate &amp; draft ${icon('arrow', 16)}</button>
       </div>
     </form>
