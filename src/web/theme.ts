@@ -364,6 +364,7 @@ a:hover .arrow-circle{background:var(--red);border-color:var(--red);color:var(--
 }
 .browser-dots{display:none}
 .browser-title{font:700 11px var(--mono);letter-spacing:.12em;color:var(--orange);text-transform:uppercase}
+.browser-title.va-title-lg{font:700 17px/1.15 var(--head);letter-spacing:.07em}
 .card-sage{background:var(--campaign)}
 .card-yellow{background:var(--campaign);border-left:4px solid var(--orange)}
 .card-dark{background:var(--ink);color:var(--base)}

@@ -203,7 +203,7 @@ function renderMainVoiceAgent(): string {
   return `
   <section class="browser-box" id="voice-agent" aria-label="Mo, your voice agent">
     <div class="browser-bar">
-      <span class="browser-title">MO, YOUR VOICE AGENT // LIVE GEMINI AUDIO</span>
+      <span class="browser-title va-title-lg">MO, YOUR VOICE AGENT</span>
       <span class="pill" id="va-mood-pill" style="font-size:11px;padding:2px 8px">IDLE</span>
     </div>
     <div class="va-studio-body">
