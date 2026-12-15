@@ -16,7 +16,17 @@ import { getSlackRosterSyncStatus } from '../slack/roster.js';
 import { buildAssigneeAiWorkPrompt } from '../ai/assignee-prompt.js';
 import { COMPANIES } from '../types/domain.js';
 import { renderNotice, type PageCtx, type PageResult } from './layout.js';
-import { avatar, companyBadge, escapeHtml, icon, scoreBadge, shortDate, timeAgo } from './theme.js';
+import {
+  avatar,
+  companyBadge,
+  escapeHtml,
+  formatPersonName,
+  icon,
+  scoreBadge,
+  shortDate,
+  summarizeDashboardRole,
+  timeAgo,
+} from './theme.js';
 import { safeExternalHref, statusPillClass } from './pages-work.js';
 
 export async function renderAudit(ctx: PageCtx): Promise<PageResult> {
@@ -241,17 +251,18 @@ export async function renderPeople(ctx: PageCtx): Promise<PageResult> {
             `<span class="pill ${ut.role === 'manager' ? 'pill-blue' : 'pill-gray'}">${escapeHtml(ut.name)}${ut.role === 'manager' ? ' Lead' : ''}</span>`,
         )
         .join(' ');
-      const headlineRole = [p.roleTitle, p.department].filter(Boolean).join(' · ') || 'Team member';
+      const displayName = formatPersonName(p.displayName);
+      const headlineRole = summarizeDashboardRole(p.roleTitle, p.department);
       const slackStatusLine = p.statusText
         ? `<div class="sub">${escapeHtml([p.statusEmoji, p.statusText].filter(Boolean).join(' '))}</div>`
         : '';
 
       return `<article class="profile-card">
         <div class="profile-top">
-          ${avatar(p.displayName, p.slackUserId, p.avatarUrl)}
+          ${avatar(displayName, p.slackUserId, p.avatarUrl)}
           <div style="min-width:0;flex:1">
             <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap">
-              <div class="profile-name">${escapeHtml(p.displayName)}</div>
+              <div class="profile-name">${escapeHtml(displayName)}</div>
               ${roleBadge}
             </div>
             <div class="profile-meta">${escapeHtml(headlineRole)}</div>

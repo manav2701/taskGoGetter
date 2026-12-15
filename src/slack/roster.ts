@@ -255,9 +255,14 @@ export async function syncWorkspaceRoster(input: {
         pickCustomField(customFields, /^e?-?mail$|work email/i);
       if (email) anyEmailSeen = true;
 
+      const customTitle = pickCustomField(customFields, /^title$/i);
+      const baseTitle = (fullP?.title ?? baseP?.title)?.trim();
       const roleTitle =
-        (fullP?.title ?? baseP?.title)?.trim() ||
-        pickCustomField(customFields, /\b(title|role|position|designation)\b/i);
+        baseTitle && baseTitle.split(/\s+/).length <= 6
+          ? baseTitle
+          : customTitle && customTitle.split(/\s+/).length <= 6
+            ? customTitle
+            : baseTitle || pickCustomField(customFields, /\b(title|role|position|designation)\b/i);
       const department = pickCustomField(
         customFields,
         /\b(department|dept|division|unit|team|company|brand|entity)\b/i,
@@ -270,12 +275,16 @@ export async function syncWorkspaceRoster(input: {
         pickCustomField(customFields, /\b(start\s*date|joined|hire\s*date)\b/i);
       const pronouns = (fullP?.pronouns ?? baseP?.pronouns)?.trim() || null;
 
-      const displayName =
+      const rawDisplayName =
         (fullP?.display_name ?? baseP?.display_name)?.trim() ||
         (fullP?.real_name ?? baseP?.real_name)?.trim() ||
         u.real_name?.trim() ||
         u.name?.trim() ||
         uid;
+      const displayName = rawDisplayName
+        .split(/\s+/)
+        .map((w) => (w[0] && w[0] >= 'a' && w[0] <= 'z' ? w[0].toUpperCase() + w.slice(1) : w))
+        .join(' ');
 
       const realName =
         (fullP?.real_name ?? baseP?.real_name)?.trim() || u.real_name?.trim() || null;
@@ -311,6 +320,7 @@ export async function syncWorkspaceRoster(input: {
           ? { companies: inferredCompanies, companiesOnlyIfEmpty: true }
           : {}),
         roleTitle: roleTitle ?? null,
+        roleTitleOnlyIfEmpty: true,
         phone: phone ?? null,
         handle: u.name?.trim() || null,
         tzLabel: u.tz_label?.trim() || null,

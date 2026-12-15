@@ -130,6 +130,8 @@ export interface UpsertPersonInput {
   /** When true, only populate companies if the row currently has none (preserves manual edits). */
   companiesOnlyIfEmpty?: boolean;
   roleTitle?: string | null;
+  /** When true, preserve any existing non-empty dashboard role_title on sync. */
+  roleTitleOnlyIfEmpty?: boolean;
   phone?: string | null;
   handle?: string | null;
   tzLabel?: string | null;
@@ -153,6 +155,7 @@ export async function upsertPeople(db: SqlExecutor, people: UpsertPersonInput[])
       const hasCompanies = p.companies !== undefined;
       const cleanCompanies = normalizeCompanyArray(p.companies ?? []);
       const companiesOnlyIfEmpty = Boolean(p.companiesOnlyIfEmpty);
+      const roleTitleOnlyIfEmpty = Boolean(p.roleTitleOnlyIfEmpty);
       const hasCustomFields = p.customFields !== undefined;
 
       await tx.query(
@@ -182,7 +185,10 @@ export async function upsertPeople(db: SqlExecutor, people: UpsertPersonInput[])
             WHEN $22 AND $23 AND (people.companies IS NULL OR jsonb_array_length(people.companies) = 0) THEN EXCLUDED.companies
             ELSE people.companies
           END,
-          role_title = COALESCE(NULLIF(EXCLUDED.role_title, ''), people.role_title),
+          role_title = CASE
+            WHEN $25 AND NULLIF(people.role_title, '') IS NOT NULL THEN people.role_title
+            ELSE COALESCE(NULLIF(EXCLUDED.role_title, ''), people.role_title)
+          END,
           phone = COALESCE(NULLIF(EXCLUDED.phone, ''), people.phone),
           handle = COALESCE(NULLIF(EXCLUDED.handle, ''), people.handle),
           tz_label = COALESCE(NULLIF(EXCLUDED.tz_label, ''), people.tz_label),
@@ -223,6 +229,7 @@ export async function upsertPeople(db: SqlExecutor, people: UpsertPersonInput[])
           hasCompanies,
           companiesOnlyIfEmpty,
           hasCustomFields,
+          roleTitleOnlyIfEmpty,
         ],
       );
     }

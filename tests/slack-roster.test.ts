@@ -4,12 +4,13 @@ import type { PGlite } from '@electric-sql/pglite';
 import { afterEach, describe, expect, it } from 'vitest';
 import { buildWorkspaceKnowledgePrompt } from '../src/ai/workspace-context.js';
 import { normalizeCompanyName } from '../src/db/repositories/contacts.js';
-import { getActiveRoster, setPersonProfile } from '../src/db/repositories/people.js';
+import { getActiveRoster, setPersonProfile, upsertPeople } from '../src/db/repositories/people.js';
 import { PulseSlackClient } from '../src/slack/client.js';
 import type { SlackListRepo } from '../src/slack/list-repo.js';
 import { getSlackRosterSyncStatus, syncWorkspaceRoster } from '../src/slack/roster.js';
 import { SESSION_COOKIE_NAME, signSessionCookie } from '../src/web/auth.js';
 import { createHttpHandler } from '../src/web/server.js';
+import { formatPersonName, summarizeDashboardRole } from '../src/web/theme.js';
 import { createTestConfig, createTestDb } from './helpers/pglite-db.js';
 
 async function invokeHttp(
@@ -314,5 +315,112 @@ describe('Slack Full Profile Sync & Esqyre / Fractur Normalization', () => {
     });
     expect(aiKnowledge).toContain('FCB Academy UAE Partnerships Lead');
     expect(aiKnowledge).toContain('+971509998888');
+  });
+
+  it('summarizes long dashboard descriptions to 3-6 words, capitalizes lowercase names consistently, and preserves CEO / Co-founder / Fractur assignments across Slack sync', async () => {
+    expect(formatPersonName('oswin crasta')).toBe('Oswin Crasta');
+    expect(formatPersonName('cherif')).toBe('Cherif');
+    expect(formatPersonName('Labeeb K.P')).toBe('Labeeb K.P');
+
+    expect(
+      summarizeDashboardRole(
+        'Supports daily operational activities and the systematic execution of internal operational processes across departments.',
+      ),
+    ).toBe('Daily Operations & Process Support');
+    expect(
+      summarizeDashboardRole(
+        'Lead marketing, partnerships, business development, and revenue growth across AH Holdings, driving strategic partnerships, sales, brand initiatives, and new business opportunities across the group’s portfolio.',
+      ),
+    ).toBe('Director of Growth & Partnerships');
+    expect(
+      summarizeDashboardRole(
+        'Oversee the operations, kit inventory, inventory for equipment, followup with parents, 360 player management',
+      ),
+    ).toBe('Academy Operations & Player Management');
+    expect(
+      summarizeDashboardRole(
+        'Public Relations & Corporate Communications of FRACTUR, Esqyre & FC Bayern Academy UAE',
+      ),
+    ).toBe('PR & Corporate Communications Lead');
+
+    const setup = await createTestDb();
+    pg = setup.pg;
+    const { db } = setup;
+
+    await upsertPeople(db, [
+      {
+        slackUserId: 'U0B2AMN70KE',
+        displayName: 'Mahmoud Abusway',
+        email: 'mahmoud@esqyre.com',
+        roleTitle: 'CEO',
+        companies: ['FCB Academy UAE', 'Esqyre', 'Fractur'],
+      },
+      {
+        slackUserId: 'U0B2L3GBT7T',
+        displayName: 'Rabih',
+        email: 'Rabih@esqyre.com',
+        roleTitle: 'Co-founder',
+        companies: ['FCB Academy UAE', 'Esqyre', 'Fractur'],
+      },
+      {
+        slackUserId: 'U0B276PAGQ2',
+        displayName: 'Matheus Puppe',
+        email: 'matheus@mpuppe.com',
+        companies: ['Fractur'],
+      },
+      {
+        slackUserId: 'U0B2ADZDTJA',
+        displayName: 'Mateus Santos',
+        email: 'mateus@axiadigitalsolutions.com',
+        companies: ['Fractur'],
+      },
+      {
+        slackUserId: 'U0C3SMVHEUW',
+        displayName: 'oswin crasta',
+        email: 'oswin@fcpathway.com',
+        roleTitle: 'Sales and Admin',
+        companies: ['FCB Academy UAE'],
+      },
+    ]);
+
+    // Subsequent Slack roster sync must normalize lowercase names cleanly while preserving dashboard CEO / Co-founder / Fractur assignments
+    const mockWeb = {
+      users: {
+        list: async () => ({
+          ok: true,
+          members: [
+            {
+              id: 'U0B2AMN70KE',
+              name: 'mahmoud',
+              real_name: 'Mahmoud Abusway',
+              profile: { display_name: 'Mahmoud Abusway', title: 'Executive', email: 'mahmoud@esqyre.com' },
+            },
+            {
+              id: 'U0C3SMVHEUW',
+              name: 'oswin',
+              real_name: 'oswin crasta',
+              profile: { display_name: 'oswin crasta', title: 'Sales and Admin', email: 'oswin@fcpathway.com' },
+            },
+          ],
+        }),
+      },
+    };
+    const slack = new PulseSlackClient(mockWeb as never, { dryRun: true, staggerMs: 0, db });
+    await syncWorkspaceRoster({ db, slack, defaultTz: 'Asia/Dubai' });
+
+    const roster = await getActiveRoster(db);
+    const mahmoud = roster.find((p) => p.slackUserId === 'U0B2AMN70KE')!;
+    const rabih = roster.find((p) => p.slackUserId === 'U0B2L3GBT7T')!;
+    const matheus = roster.find((p) => p.slackUserId === 'U0B276PAGQ2')!;
+    const mateus = roster.find((p) => p.slackUserId === 'U0B2ADZDTJA')!;
+    const oswin = roster.find((p) => p.slackUserId === 'U0C3SMVHEUW')!;
+
+    expect(mahmoud.roleTitle).toBe('CEO');
+    expect(mahmoud.companies).toEqual(['FCB Academy UAE', 'Esqyre', 'Fractur']);
+    expect(rabih.roleTitle).toBe('Co-founder');
+    expect(rabih.companies).toEqual(['FCB Academy UAE', 'Esqyre', 'Fractur']);
+    expect(matheus.companies).toEqual(['Fractur']);
+    expect(mateus.companies).toEqual(['Fractur']);
+    expect(oswin.displayName).toBe('Oswin Crasta');
   });
 });

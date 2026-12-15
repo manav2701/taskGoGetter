@@ -68,13 +68,61 @@ export function icon(name: string, size = 18): string {
 /** Raw Form geometric Swiss mark in #1E1E1E + #DB4A2B. */
 export const BRAND_MARK = `<span class="brand-box" aria-hidden="true"><svg width="16" height="16" viewBox="0 0 16 16" fill="none"><rect width="16" height="16" fill="#1E1E1E"/><rect x="3" y="3" width="10" height="4" fill="#DB4A2B"/><rect x="3" y="9" width="6" height="4" fill="#E4E2DD"/></svg></span>`;
 
+export function formatPersonName(name: string | null | undefined): string {
+  const clean = (name ?? '').trim();
+  if (!clean) return '';
+  return clean
+    .split(/\s+/)
+    .map((word) => {
+      if (!word) return word;
+      const first = word[0]!;
+      return first >= 'a' && first <= 'z' ? first.toUpperCase() + word.slice(1) : word;
+    })
+    .join(' ');
+}
+
+export function summarizeDashboardRole(
+  roleTitle?: string | null,
+  department?: string | null,
+): string {
+  const raw = (roleTitle ?? '').trim().replace(/\s+/g, ' ');
+  if (raw) {
+    const lower = raw.toLowerCase();
+    if (lower.includes('daily operational') && lower.includes('process')) {
+      return 'Daily Operations & Process Support';
+    }
+    if (lower.includes('marketing, partnerships') && lower.includes('revenue growth')) {
+      return 'Director of Growth & Partnerships';
+    }
+    if (lower.includes('kit inventory') && lower.includes('player management')) {
+      return 'Academy Operations & Player Management';
+    }
+    if (lower.includes('public relations') && lower.includes('corporate communications')) {
+      return 'PR & Corporate Communications Lead';
+    }
+    const words = raw.split(/\s+/);
+    if (words.length <= 6) return raw;
+    const firstClause = raw.split(/[.;|]/)[0]?.trim() || raw;
+    const clauseWords = firstClause.split(/\s+/);
+    const trimmed = (clauseWords.length <= 6 ? clauseWords : clauseWords.slice(0, 6)).join(' ');
+    return trimmed.replace(/[\s,&/\-]+$/g, '').replace(/\b(and|of|the|in|for|across|with|to)$/i, '').trim() || words.slice(0, 5).join(' ');
+  }
+  const dept = (department ?? '').trim();
+  if (dept) {
+    const deptWords = dept.split(/\s+/);
+    return deptWords.length <= 6 ? dept : deptWords.slice(0, 5).join(' ');
+  }
+  return 'Team Member';
+}
+
 export function avatar(name: string, _id = '', avatarUrl?: string | null): string {
+  const formatted = formatPersonName(name);
   const safeSrc =
     typeof avatarUrl === 'string' && /^https:\/\//i.test(avatarUrl) ? avatarUrl : null;
   if (safeSrc) {
-    return `<img class="avatar-img" src="${escapeHtml(safeSrc)}" alt="${escapeHtml(name)}">`;
+    return `<img class="avatar-img" src="${escapeHtml(safeSrc)}" alt="${escapeHtml(formatted)}">`;
   }
-  const label = name.trim() || '?';
+  const label = formatted || '?';
   const initials = label
     .split(/\s+/)
     .slice(0, 2)

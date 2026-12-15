@@ -7,7 +7,14 @@ import {
 } from '../db/repositories/teams.js';
 import { COMPANIES } from '../types/domain.js';
 import { renderNotice, type PageCtx, type PageResult } from './layout.js';
-import { avatar, companyBadge, escapeHtml, icon } from './theme.js';
+import {
+  avatar,
+  companyBadge,
+  escapeHtml,
+  formatPersonName,
+  icon,
+  summarizeDashboardRole,
+} from './theme.js';
 
 function renderPersonPicker(input: {
   fieldName: string;
@@ -24,7 +31,7 @@ function renderPersonPicker(input: {
   const selectedChips = selectedIds
     .map((id) => {
       const p = byId.get(id);
-      const label = p?.displayName ?? id;
+      const label = formatPersonName(p?.displayName) || id;
       return `<span class="picker-chip" data-picker-chip="${escapeHtml(id)}">
         <span>${escapeHtml(label)}</span>
         <input type="hidden" name="${escapeHtml(fieldName)}" value="${escapeHtml(id)}">
@@ -36,9 +43,11 @@ function renderPersonPicker(input: {
   const options = activePeople
     .filter((p) => !selectedSet.has(p.slackUserId))
     .map((p) => {
-      const meta = [p.email, ...(p.companies ?? []), p.roleTitle].filter(Boolean).join(' · ');
-      const searchStr = `${p.displayName} ${p.realName ?? ''} ${p.email ?? ''} ${(p.companies ?? []).join(' ')} ${p.roleTitle ?? ''}`.toLowerCase();
-      return `<option value="${escapeHtml(p.slackUserId)}" data-label="${escapeHtml(p.displayName)}" data-search="${escapeHtml(searchStr)}">${escapeHtml(p.displayName)}${meta ? ` — ${escapeHtml(meta)}` : ''}</option>`;
+      const displayName = formatPersonName(p.displayName);
+      const shortRole = summarizeDashboardRole(p.roleTitle, p.department);
+      const meta = [p.email, ...(p.companies ?? []), shortRole].filter(Boolean).join(' · ');
+      const searchStr = `${displayName} ${p.realName ?? ''} ${p.email ?? ''} ${(p.companies ?? []).join(' ')} ${p.roleTitle ?? ''}`.toLowerCase();
+      return `<option value="${escapeHtml(p.slackUserId)}" data-label="${escapeHtml(displayName)}" data-search="${escapeHtml(searchStr)}">${escapeHtml(displayName)}${meta ? ` — ${escapeHtml(meta)}` : ''}</option>`;
     })
     .join('');
 
@@ -100,11 +109,13 @@ export function renderManagersOverviewCard(input: {
       const canRevokeDb = m.dashboardRole === 'manager';
       const protectedByEnv = reasons.some((r) => r !== 'Assigned Manager');
 
+      const mgrName = formatPersonName(m.displayName);
+      const mgrRole = m.roleTitle || m.department ? summarizeDashboardRole(m.roleTitle, m.department) : '';
       return `<tr>
         <td data-label="Manager">
-          <div class="who">${avatar(m.displayName, m.slackUserId, m.avatarUrl)}<div>
-            <strong>${escapeHtml(m.displayName)}</strong>
-            <div class="sub">${escapeHtml(m.email ?? m.slackUserId)}${m.roleTitle ? ` &middot; ${escapeHtml(m.roleTitle)}` : ''}</div>
+          <div class="who">${avatar(mgrName, m.slackUserId, m.avatarUrl)}<div>
+            <strong>${escapeHtml(mgrName)}</strong>
+            <div class="sub">${escapeHtml(m.email ?? m.slackUserId)}${mgrRole ? ` &middot; ${escapeHtml(mgrRole)}` : ''}</div>
           </div></div>
         </td>
         <td data-label="Companies">${(m.companies ?? []).map((c) => companyBadge(c)).join(' ') || '<span class="muted small">General</span>'}</td>

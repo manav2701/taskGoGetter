@@ -39,11 +39,13 @@ import {
   companyBadge,
   dueLabel,
   escapeHtml,
+  formatPersonName,
   icon,
   longDate,
   priorityBadge,
   scoreBadge,
   shortDate,
+  summarizeDashboardRole,
 } from './theme.js';
 
 export function safeExternalHref(url: string | null | undefined): string | null {
@@ -449,7 +451,7 @@ function renderTaskRow(
       }</div>
       ${t.doneWhen ? `<div class="sub">Done when: ${escapeHtml(t.doneWhen)}</div>` : ''}
     </td>
-    <td data-label="Owner"><span class="who">${avatar(owner?.displayName ?? '?', t.ownerSlackId ?? '', owner?.avatarUrl)}${escapeHtml(owner?.displayName ?? 'Unassigned')}</span></td>
+    <td data-label="Owner"><span class="who">${avatar(owner?.displayName ?? '?', t.ownerSlackId ?? '', owner?.avatarUrl)}${escapeHtml(owner?.displayName ? formatPersonName(owner.displayName) : 'Unassigned')}</span></td>
     <td data-label="Due"><span class="tone-${due.tone}">${escapeHtml(due.text)}</span>${
       t.dueDate
         ? `<div class="sub">${escapeHtml(longDate(t.dueDate))}${t.dueTime ? ` at ${escapeHtml(t.dueTime)}` : ''}</div>`
@@ -931,9 +933,9 @@ export function renderMonthlyCompletionChecklistCard(input: {
         <td data-label="Check">${doneBadge}</td>
         <td data-label="Person">
           <div class="who">${avatar(e.displayName, e.slackUserId, e.avatarUrl)}<div>
-            <strong>${escapeHtml(e.displayName)}</strong>
+            <strong>${escapeHtml(formatPersonName(e.displayName))}</strong>
             <div class="sub">${e.companies.map((co) => escapeHtml(co)).join(' / ') || 'General'}${
-              e.roleTitle ? ` &middot; ${escapeHtml(e.roleTitle)}` : ''
+              e.roleTitle ? ` &middot; ${escapeHtml(summarizeDashboardRole(e.roleTitle))}` : ''
             }</div>
           </div></div>
         </td>
