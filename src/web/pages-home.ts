@@ -366,7 +366,7 @@ export async function renderHome(ctx: PageCtx): Promise<PageResult> {
     attention.push(`<li>
       <div class="main"><span class="title"><a href="#" data-open-task="${escapeHtml(t.slackItemId)}">${escapeHtml(t.title)}</a></span>
         <span class="who small muted">${companyBadge(t.company)} ${avatar(owner?.displayName ?? '?', t.ownerSlackId ?? '', owner?.avatarUrl)}${escapeHtml(owner?.displayName ?? 'Unassigned')}</span></div>
-      <div class="meta tone-overdue">${days}d late</div>
+      <div class="meta" style="display:flex;align-items:center;gap:8px"><span class="tone-overdue">${days}d late</span><a class="btn secondary small" href="${basePath}?tab=board&amp;task=${encodeURIComponent(t.slackItemId)}" data-open-task="${escapeHtml(t.slackItemId)}">Edit</a></div>
     </li>`);
   }
   const attentionHtml = attention.length

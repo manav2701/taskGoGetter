@@ -331,11 +331,7 @@ export async function renderTaskDetailHtml(input: {
           <input type="hidden" name="back" value="${escapeHtml(backUrl)}">
           <button type="submit" class="btn secondary small"${!task.ownerSlackId ? ' disabled' : ''}>${icon('bell', 14)}<span>Send Reminder DM</span></button>
         </form>
-        <form method="post" action="${basePath}/tasks/delete" style="margin:0" onsubmit="return confirm('Permanently delete this task from Pulse and Slack? This cannot be undone.')">
-          <input type="hidden" name="taskId" value="${escapeHtml(task.slackItemId)}">
-          <input type="hidden" name="back" value="${escapeHtml(backUrl)}">
-          <button type="submit" class="btn danger small">${icon('trash', 14)}<span>Delete Task</span></button>
-        </form>
+        <button type="button" class="btn danger small" data-delete-trigger data-task-id="${escapeHtml(task.slackItemId)}" data-task-title="${escapeHtml(task.title)}" data-delete-action="${basePath}/tasks/delete" data-delete-back="${escapeHtml(backUrl)}">${icon('trash', 14)}<span>Delete Task</span></button>
       </div>
     </div>
 
@@ -353,7 +349,7 @@ export async function renderTaskDetailHtml(input: {
       </div>
       <label class="f">Brief / Scope<textarea name="description" rows="2">${escapeHtml(task.description ?? '')}</textarea></label>
       <label class="f">Done when<textarea name="doneWhen" rows="2">${escapeHtml(task.doneWhen ?? '')}</textarea></label>
-      <div><button type="submit" class="btn small">Save Changes &amp; Sync to Slack</button></div>
+      <div><button type="submit" class="btn small">Update Task &amp; Sync to Slack</button></div>
     </form>
 
     <div style="border-top:1px solid var(--line);padding-top:14px;display:flex;flex-direction:column;gap:8px">
@@ -459,11 +455,10 @@ function renderTaskRow(
       step > 0 ? `Step ${step} of 4` : '<span class="muted">Not started</span>'
     }<div class="sub">${summary?.totalNudgesSent ?? 0} sent</div></td>
     <td data-label="Actions">
-      <form method="post" action="${basePath}/tasks/delete" style="margin:0" onsubmit="return confirm('Permanently delete this task from Pulse and Slack?')">
-        <input type="hidden" name="taskId" value="${escapeHtml(t.slackItemId)}">
-        <input type="hidden" name="back" value="${escapeHtml(`${basePath}?tab=board`)}">
-        <button type="submit" class="btn danger small">Delete</button>
-      </form>
+      <div class="inline-form" style="gap:6px">
+        <a class="btn secondary small" href="${basePath}?tab=board&amp;task=${encodeURIComponent(t.slackItemId)}" data-open-task="${escapeHtml(t.slackItemId)}">Edit</a>
+        <button type="button" class="btn danger small" data-delete-trigger data-task-id="${escapeHtml(t.slackItemId)}" data-task-title="${escapeHtml(t.title)}" data-delete-action="${basePath}/tasks/delete" data-delete-back="${escapeHtml(`${basePath}?tab=board`)}">Delete</button>
+      </div>
     </td>
   </tr>`;
 }
@@ -478,6 +473,7 @@ export async function renderBoard(ctx: PageCtx): Promise<PageResult> {
   const teamFilter = Number.isInteger(teamIdParam) && teamIdParam > 0 ? teamIdParam : 0;
   const searchQuery = query.get('q')?.trim() || '';
   const directTaskId = query.get('task')?.trim() || '';
+  const confirmDeleteId = query.get('confirmDelete')?.trim() || '';
 
   const [tasks, people, blockedEpisodes, teams] = await Promise.all([
     listTasksFiltered(db, {
@@ -637,6 +633,27 @@ export async function renderBoard(ctx: PageCtx): Promise<PageResult> {
       .join('');
   }
 
+  const confirmDeleteTask = confirmDeleteId ? await getTaskById(db, confirmDeleteId) : null;
+  const confirmDeleteBanner = confirmDeleteTask
+    ? `<section class="card card-yellow" role="alertdialog" aria-label="Confirm delete">
+        <div class="card-head">
+          <div>
+            <h2>Do you confirm to delete?</h2>
+            <span class="muted small">Task: <strong>${escapeHtml(confirmDeleteTask.title)}</strong> &mdash; permanently removes it from Pulse and the Slack List.</span>
+          </div>
+          <div class="inline-form">
+            <a class="btn secondary small" href="${boardLink({ confirmDelete: '' })}">Cancel</a>
+            <form method="post" action="${basePath}/tasks/delete" style="margin:0">
+              <input type="hidden" name="taskId" value="${escapeHtml(confirmDeleteTask.slackItemId)}">
+              <input type="hidden" name="back" value="${escapeHtml(boardLink({ confirmDelete: '' }))}">
+              <input type="hidden" name="confirmed" value="1">
+              <button type="submit" class="btn danger small">Yes, Confirm Delete</button>
+            </form>
+          </div>
+        </div>
+      </section>`
+    : '';
+
   const directDetailCard = directTaskId
     ? `<section class="card"><div class="card-head"><h2>Task details</h2><a class="btn quiet small" href="${boardLink({ task: '' })}">Close</a></div>${await renderTaskDetailHtml({
         db,
@@ -711,7 +728,7 @@ export async function renderBoard(ctx: PageCtx): Promise<PageResult> {
     title: 'Tasks',
     subtitle: `${visible.length} task${visible.length === 1 ? '' : 's'} shown · click any task to inspect details & Slack AI score`,
     actions: `<form method="post" action="${basePath}/tasks/sync-list?back=${encodeURIComponent(boardLink({}))}" style="margin:0"><button type="submit" class="btn yellow">${icon('check', 16)}<span>Sync Slack &amp; Check Proofs</span></button></form><a class="btn secondary" href="${basePath}?tab=calendar">${icon('calendar', 16)}<span>Calendar</span></a><a class="btn" href="${basePath}?tab=home#compose">${icon('plus', 16)}<span>Delegate</span></a>`,
-    body: `${renderNotice(query, config)}${directDetailCard}${viewBar}${blockedCard}${contentHtml}`,
+    body: `${renderNotice(query, config)}${confirmDeleteBanner}${directDetailCard}${viewBar}${blockedCard}${contentHtml}`,
   };
 }
 

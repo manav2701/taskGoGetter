@@ -110,6 +110,7 @@ import {
 } from './auth.js';
 import {
   DASHBOARD_TABS,
+  renderAuditChangesCsv,
   renderAuditCsv,
   renderDashboardHtml,
   type DashboardTab,
@@ -674,6 +675,17 @@ export function createHttpHandler(deps: HttpHandlerDeps) {
           return;
         }
 
+        if (method === 'GET' && subPath === '/audit-changes.csv') {
+          const csv = await renderAuditChangesCsv(db);
+          sendSecurityHeaders(res);
+          res.writeHead(200, {
+            'Content-Type': 'text/csv; charset=utf-8',
+            'Content-Disposition': 'attachment; filename="pulse-changes-audit.csv"',
+          });
+          res.end(csv);
+          return;
+        }
+
         if (method === 'GET' && subPath === '/leave/export.pdf') {
           const { year, month } = parseYearMonth(url.searchParams.get('month'), todayIso);
           const companyFilter = normalizeCompanyName(url.searchParams.get('company')) ?? undefined;
@@ -1092,6 +1104,30 @@ export function createHttpHandler(deps: HttpHandlerDeps) {
             doneWhen,
           });
 
+          const changes: string[] = [];
+          if (title !== task.title) changes.push(`title="${title}"`);
+          if (status !== task.status) changes.push(`status=${task.status}->${status}`);
+          if (dueDate !== task.dueDate) changes.push(`due=${dueDate ?? 'none'}`);
+          if (ownerSlackId !== task.ownerSlackId) changes.push(`owner=${ownerSlackId ?? 'none'}`);
+          if (company !== (task.company ?? null)) changes.push(`company=${company ?? 'General'}`);
+          if (teamId !== (task.teamId ?? null)) changes.push(`teamId=${teamId ?? 'none'}`);
+          if (priority !== (task.priority ?? 'normal')) changes.push(`priority=${priority}`);
+          if (doneWhen !== (task.doneWhen ?? null)) changes.push('doneWhen');
+          if (description !== (task.description ?? null)) changes.push('description');
+
+          await recordAppEvent(db, {
+            level: 'info',
+            category: 'task_updated',
+            message: `${sessionUser.name} edited task "${title}" (${task.slackItemId})${changes.length ? `: ${changes.join(', ')}` : ''}.`,
+            meta: {
+              taskId: task.slackItemId,
+              title,
+              changes,
+              actorId,
+              actorName: sessionUser.name,
+            },
+          });
+
           const sep = back.includes('?') ? '&' : '?';
           redirect(res, `${back}${sep}notice=updated`);
           return;
@@ -1105,9 +1141,19 @@ export function createHttpHandler(deps: HttpHandlerDeps) {
           }
           const form = await readFormBody(req);
           const taskId = form.get('taskId')?.trim() ?? '';
+          const confirmed = form.get('confirmed') === '1';
           const rawBack = safeBackPath(form.get('back'), `${basePath}?tab=board`);
+          if (!confirmed && taskId) {
+            const confirmUrl = new URL(rawBack, 'http://localhost');
+            confirmUrl.searchParams.set('tab', 'board');
+            confirmUrl.searchParams.delete('task');
+            confirmUrl.searchParams.set('confirmDelete', taskId);
+            redirect(res, `${confirmUrl.pathname}${confirmUrl.search}`);
+            return;
+          }
           const backUrl = new URL(rawBack, 'http://localhost');
           backUrl.searchParams.delete('task');
+          backUrl.searchParams.delete('confirmDelete');
           backUrl.searchParams.set('notice', 'task_deleted');
           const redirectTarget = `${backUrl.pathname}${backUrl.search}`;
 
@@ -1118,8 +1164,13 @@ export function createHttpHandler(deps: HttpHandlerDeps) {
             await recordAppEvent(db, {
               level: 'info',
               category: 'task_deleted',
-              message: `Manager ${actorId} permanently deleted task "${task.title}" (${task.slackItemId}).`,
-              meta: { taskId: task.slackItemId, title: task.title, actorId },
+              message: `${sessionUser.name} (${actorId}) permanently deleted task "${task.title}" (${task.slackItemId}).`,
+              meta: {
+                taskId: task.slackItemId,
+                title: task.title,
+                actorId,
+                actorName: sessionUser.name,
+              },
             });
           }
           redirect(res, redirectTarget);
@@ -1138,6 +1189,12 @@ export function createHttpHandler(deps: HttpHandlerDeps) {
               { id: crypto.randomUUID().slice(0, 8), title, done: false },
             ];
             await updateTaskLocalFields(db, task.slackItemId, { subtasks: next });
+            await recordAppEvent(db, {
+              level: 'info',
+              category: 'task_updated',
+              message: `${sessionUser.name} added subtask "${title}" on "${task.title}" (${task.slackItemId}).`,
+              meta: { taskId: task.slackItemId, title: task.title, subtask: title, actorId, actorName: sessionUser.name },
+            });
           }
           redirect(res, back);
           return;
@@ -1150,10 +1207,19 @@ export function createHttpHandler(deps: HttpHandlerDeps) {
           const back = safeBackPath(form.get('back'), `${basePath}?tab=board`);
           const task = taskId ? await getTaskById(db, taskId) : null;
           if (task && subtaskId) {
+            const target = (task.subtasks ?? []).find((s) => s.id === subtaskId);
             const next = (task.subtasks ?? []).map((s) =>
               s.id === subtaskId ? { ...s, done: !s.done } : s,
             );
             await updateTaskLocalFields(db, task.slackItemId, { subtasks: next });
+            if (target) {
+              await recordAppEvent(db, {
+                level: 'info',
+                category: 'task_updated',
+                message: `${sessionUser.name} marked subtask "${target.title}" ${!target.done ? 'done' : 'open'} on "${task.title}" (${task.slackItemId}).`,
+                meta: { taskId: task.slackItemId, title: task.title, subtaskId, actorId, actorName: sessionUser.name },
+              });
+            }
           }
           redirect(res, back);
           return;

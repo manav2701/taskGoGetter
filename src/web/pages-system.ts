@@ -7,6 +7,7 @@ import { listTeamsWithMembers } from '../db/repositories/teams.js';
 import {
   countErrorsSince,
   getLatestSweepRun,
+  listAuditActivityEvents,
   listRecentAppEvents,
 } from '../db/repositories/telemetry.js';
 import { getMonthlyGeminiUsage, listAuditVerdicts } from '../db/repositories/verdicts.js';
@@ -19,7 +20,68 @@ import { avatar, companyBadge, escapeHtml, icon, scoreBadge, shortDate, timeAgo 
 import { safeExternalHref, statusPillClass } from './pages-work.js';
 
 export async function renderAudit(ctx: PageCtx): Promise<PageResult> {
-  const entries = await listAuditVerdicts(ctx.db, 200);
+  const { basePath, db, query } = ctx;
+  const catFilter = query.get('cat')?.trim() || '';
+
+  const [activityEvents, entries] = await Promise.all([
+    listAuditActivityEvents(db, { category: catFilter || undefined, limit: 200 }),
+    listAuditVerdicts(db, 200),
+  ]);
+
+  const catBadge = (cat: string): string => {
+    switch (cat) {
+      case 'task_created':
+        return '<span class="pill pill-green">New Task</span>';
+      case 'task_updated':
+        return '<span class="pill pill-blue">Edited</span>';
+      case 'task_deleted':
+        return '<span class="pill pill-red">Deleted</span>';
+      case 'teams':
+        return '<span class="pill pill-amber">Teams</span>';
+      case 'rbac':
+        return '<span class="pill pill-red">Managers</span>';
+      case 'review_override':
+        return '<span class="pill pill-blue">Review Override</span>';
+      default:
+        return `<span class="pill pill-gray">${escapeHtml(cat)}</span>`;
+    }
+  };
+
+  const catTabs = [
+    { key: '', label: 'All changes' },
+    { key: 'task_created', label: 'New tasks' },
+    { key: 'task_updated', label: 'Edited' },
+    { key: 'task_deleted', label: 'Deleted' },
+    { key: 'teams', label: 'Teams' },
+    { key: 'rbac', label: 'Managers' },
+  ]
+    .map(
+      (c) =>
+        `<a class="chip" href="${basePath}?tab=audit${c.key ? `&amp;cat=${encodeURIComponent(c.key)}` : ''}"${
+          catFilter === c.key ? ' aria-current="true"' : ''
+        }>${escapeHtml(c.label)}</a>`,
+    )
+    .join('');
+
+  const activityRows = activityEvents
+    .map((ev) => {
+      const meta = ev.meta ?? {};
+      const taskId = typeof meta.taskId === 'string' ? meta.taskId : '';
+      const actor =
+        typeof meta.actorName === 'string' && meta.actorName
+          ? meta.actorName
+          : typeof meta.actorId === 'string'
+            ? meta.actorId
+            : 'System';
+      return `<tr>
+        <td data-label="When" class="small num">${escapeHtml(ev.createdAt.toISOString().replace('T', ' ').slice(0, 16))}</td>
+        <td data-label="Event">${catBadge(ev.category)}</td>
+        <td data-label="Details">${escapeHtml(ev.message)}${taskId ? `<div class="sub">Task ID: <code>${escapeHtml(taskId)}</code></div>` : ''}</td>
+        <td data-label="By" class="small">${escapeHtml(actor)}</td>
+      </tr>`;
+    })
+    .join('');
+
   const rows = entries
     .map((e) => {
       const safeUrl = safeExternalHref(e.proofUrl);
@@ -42,10 +104,24 @@ export async function renderAudit(ctx: PageCtx): Promise<PageResult> {
 
   return {
     title: 'Audit log',
-    subtitle: 'Append-only decision history with evidence hashes and models',
-    actions: `<a class="btn secondary" href="${ctx.basePath}/audit.csv">${icon('download', 16)}<span>Export CSV</span></a>`,
+    subtitle: 'Full change history for new tasks, edits, deletions, teams, and AI proof verdicts',
+    actions: `<a class="btn secondary" href="${basePath}/audit-changes.csv">${icon('download', 16)}<span>Export Changes CSV</span></a><a class="btn secondary" href="${basePath}/audit.csv">${icon('download', 16)}<span>Export Verdicts CSV</span></a>`,
     body: `
     <section class="card">
+      <div class="card-head">
+        <div>
+          <h2>Task &amp; Access Change Log (${activityEvents.length})</h2>
+          <span class="muted small">Every created, edited, or deleted task and manager/team update</span>
+        </div>
+        <div class="chips">${catTabs}</div>
+      </div>
+      <div class="table-wrap"><table class="stack">
+        <thead><tr><th>When (UTC)</th><th>Event</th><th>Change Details</th><th>Actor</th></tr></thead>
+        <tbody>${activityRows || '<tr><td colspan="4" class="muted">No task or access changes recorded yet.</td></tr>'}</tbody>
+      </table></div>
+    </section>
+    <section class="card">
+      <div class="card-head"><h2>AI Proof Verdicts Audit Trail (${entries.length})</h2></div>
       <div class="table-wrap"><table class="stack">
         <thead><tr><th>When (UTC)</th><th>Task</th><th>Verdict</th><th>Model</th><th>Reasoning</th><th>Evidence</th><th>Human</th></tr></thead>
         <tbody>${rows || '<tr><td colspan="7" class="muted">No decisions recorded yet.</td></tr>'}</tbody>

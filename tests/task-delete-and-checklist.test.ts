@@ -298,7 +298,7 @@ describe('Permanent Task Deletion & Monthly Per-Person Completion Checklist', ()
     expect(sarahDelAttempt.status).toBe(403);
     expect(await getTaskById(db, 'Rec_DEL_1')).not.toBeNull();
 
-    // Manager sees Delete Task option on Board & Task Details
+    // Manager sees Edit + Delete Task actions on Board & Task Details, plus "Do you confirm to delete?" modal
     const boardView = await invokeHttp(handler, {
       method: 'GET',
       url: '/app?tab=board&task=Rec_DEL_1',
@@ -306,9 +306,34 @@ describe('Permanent Task Deletion & Monthly Per-Person Completion Checklist', ()
     });
     expect(boardView.status).toBe(200);
     expect(boardView.body).toContain('/app/tasks/delete');
+    expect(boardView.body).toContain('Do you confirm to delete?');
+    expect(boardView.body).toContain('data-delete-trigger');
+    expect(boardView.body).toContain('>Edit</a>');
     expect(boardView.body).toContain('Delete Task');
 
-    // Manager permanently deletes Rec_DEL_1
+    // Submitting delete WITHOUT confirmed=1 refuses to delete and routes to explicit confirmation step
+    const unconfirmedDel = await invokeHttp(handler, {
+      method: 'POST',
+      url: '/app/tasks/delete',
+      headers: { cookie: `${SESSION_COOKIE_NAME}=${encodeURIComponent(manavCookie)}` },
+      body: new URLSearchParams({
+        taskId: 'Rec_DEL_1',
+        back: '/app?tab=board&task=Rec_DEL_1',
+      }).toString(),
+    });
+    expect(unconfirmedDel.status).toBe(303);
+    expect(String(unconfirmedDel.headers.location)).toContain('confirmDelete=Rec_DEL_1');
+    expect(await getTaskById(db, 'Rec_DEL_1')).not.toBeNull();
+
+    const confirmPage = await invokeHttp(handler, {
+      method: 'GET',
+      url: '/app?tab=board&confirmDelete=Rec_DEL_1',
+      headers: { cookie: `${SESSION_COOKIE_NAME}=${encodeURIComponent(manavCookie)}` },
+    });
+    expect(confirmPage.status).toBe(200);
+    expect(confirmPage.body).toContain('Do you confirm to delete?');
+
+    // Manager permanently deletes Rec_DEL_1 after confirmation (confirmed=1)
     const delRes = await invokeHttp(handler, {
       method: 'POST',
       url: '/app/tasks/delete',
@@ -316,6 +341,7 @@ describe('Permanent Task Deletion & Monthly Per-Person Completion Checklist', ()
       body: new URLSearchParams({
         taskId: 'Rec_DEL_1',
         back: '/app?tab=board&task=Rec_DEL_1',
+        confirmed: '1',
       }).toString(),
     });
     expect(delRes.status).toBe(303);
@@ -369,6 +395,36 @@ describe('Permanent Task Deletion & Monthly Per-Person Completion Checklist', ()
     expect(historyPage.body).toContain('Monthly Completion Checklist');
     expect(historyPage.body).toContain('Prepare FCB Q4 Event Deck');
 
+    // Create a new task, edit an existing task, and check Unified Audit Log (?tab=audit + CSV)
+    await invokeHttp(handler, {
+      method: 'POST',
+      url: '/app/tasks/quick-create',
+      headers: { cookie: `${SESSION_COOKIE_NAME}=${encodeURIComponent(manavCookie)}` },
+      body: new URLSearchParams({
+        title: 'Prepare Weekly Fractur Ops Brief',
+        company: 'Fractur',
+        ownerSlackId: 'U_OMAR',
+        dueDate: curDate,
+        priority: 'high',
+        doneWhen: 'Published Notion doc',
+      }).toString(),
+    });
+    await invokeHttp(handler, {
+      method: 'POST',
+      url: '/app/tasks/update',
+      headers: { cookie: `${SESSION_COOKIE_NAME}=${encodeURIComponent(manavCookie)}` },
+      body: new URLSearchParams({
+        taskId: 'Rec_OPEN_O1',
+        title: 'Audit Esqyre Warehouse Stock (Urgent)',
+        company: 'Esqyre',
+        ownerSlackId: 'U_OMAR',
+        dueDate: curDate,
+        status: 'In progress',
+        priority: 'urgent',
+        doneWhen: 'Inventory CSV',
+      }).toString(),
+    });
+
     // delete_task AI tool works cleanly too
     const toolDel = await executePulseTool(
       { config, db, slack, listRepo, actorSlackId: 'U_MANAV' },
@@ -377,5 +433,28 @@ describe('Permanent Task Deletion & Monthly Per-Person Completion Checklist', ()
     );
     expect(toolDel.prose).toContain('Permanently deleted');
     expect(await getTaskById(db, 'Rec_OPEN_O1')).toBeNull();
+
+    const auditPage = await invokeHttp(handler, {
+      method: 'GET',
+      url: '/app?tab=audit',
+      headers: { cookie: `${SESSION_COOKIE_NAME}=${encodeURIComponent(manavCookie)}` },
+    });
+    expect(auditPage.status).toBe(200);
+    expect(auditPage.body).toContain('Prepare Weekly Fractur Ops Brief');
+    expect(auditPage.body).toContain('Audit Esqyre Warehouse Stock (Urgent)');
+    expect(auditPage.body).toContain('Task To Completely Delete');
+    expect(auditPage.body).toContain('New Task');
+    expect(auditPage.body).toContain('Edited');
+    expect(auditPage.body).toContain('Deleted');
+
+    const changesCsv = await invokeHttp(handler, {
+      method: 'GET',
+      url: '/app/audit-changes.csv',
+      headers: { cookie: `${SESSION_COOKIE_NAME}=${encodeURIComponent(manavCookie)}` },
+    });
+    expect(changesCsv.status).toBe(200);
+    expect(changesCsv.body).toContain('task_created');
+    expect(changesCsv.body).toContain('task_updated');
+    expect(changesCsv.body).toContain('task_deleted');
   });
 });

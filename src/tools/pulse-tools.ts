@@ -968,6 +968,18 @@ export async function executePulseTool(
       }
       if (Object.keys(patch).length > 0) {
         await updateTaskLocalFields(ctx.db, task.slackItemId, patch);
+        await recordAppEvent(ctx.db, {
+          level: 'info',
+          category: 'task_updated',
+          message: `${actorName} (${actorId}) updated task "${patch.title ?? task.title}" (${task.slackItemId}): ${Object.keys(patch).join(', ')}.`,
+          meta: {
+            taskId: task.slackItemId,
+            title: patch.title ?? task.title,
+            changedFields: Object.keys(patch),
+            actorId,
+            actorName,
+          },
+        });
       }
       if (typeof rawArgs.comment === 'string' && rawArgs.comment.trim()) {
         await addTaskComment(ctx.db, {

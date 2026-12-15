@@ -113,6 +113,58 @@ export async function countErrorsSince(db: SqlExecutor, since: Date): Promise<nu
   return Number(res.rows[0]?.cnt ?? 0);
 }
 
+export const AUDIT_ACTIVITY_CATEGORIES = [
+  'task_created',
+  'task_updated',
+  'task_deleted',
+  'teams',
+  'rbac',
+  'review_override',
+] as const;
+
+export interface AuditActivityEvent {
+  id: number;
+  level: string;
+  category: string;
+  message: string;
+  meta: Record<string, unknown>;
+  createdAt: Date;
+}
+
+export async function listAuditActivityEvents(
+  db: SqlExecutor,
+  opts: { category?: string; limit?: number } = {},
+): Promise<AuditActivityEvent[]> {
+  const limit = Math.min(Math.max(opts.limit ?? 200, 1), 500);
+  const categories = opts.category && (AUDIT_ACTIVITY_CATEGORIES as readonly string[]).includes(opts.category)
+    ? [opts.category]
+    : [...AUDIT_ACTIVITY_CATEGORIES];
+
+  const res = await db.query<{
+    id: string | number;
+    level: string;
+    category: string;
+    message: string;
+    meta: Record<string, unknown> | string;
+    created_at: Date | string;
+  }>(
+    `SELECT id, level, category, message, meta, created_at
+     FROM app_events
+     WHERE category = ANY($1::text[])
+     ORDER BY created_at DESC, id DESC
+     LIMIT $2`,
+    [categories, limit],
+  );
+  return res.rows.map((r) => ({
+    id: Number(r.id),
+    level: r.level,
+    category: r.category,
+    message: r.message,
+    meta: typeof r.meta === 'string' ? (JSON.parse(r.meta) as Record<string, unknown>) : r.meta,
+    createdAt: new Date(r.created_at),
+  }));
+}
+
 export async function listRecentAppEvents(
   db: SqlExecutor,
   limit = 40,

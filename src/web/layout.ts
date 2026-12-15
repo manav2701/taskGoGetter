@@ -195,7 +195,24 @@ const NAV: Array<{
 ];
 
 function renderTaskDialog(): string {
-  return `<dialog class="task-dialog" id="task-dialog"><div class="dlg-head"><strong>TASK DETAILS // PROJECT PULSE</strong><button type="button" class="btn secondary small" data-dlg-close>&times; Close</button></div><div class="dlg-body" id="task-dialog-body"></div></dialog>`;
+  return `<dialog class="task-dialog" id="task-dialog"><div class="dlg-head"><strong>TASK DETAILS // PROJECT PULSE</strong><button type="button" class="btn secondary small" data-dlg-close>&times; Close</button></div><div class="dlg-body" id="task-dialog-body"></div></dialog>
+<dialog class="task-dialog" id="delete-confirm-dialog" style="max-width:480px">
+  <div class="dlg-head"><strong>CONFIRM TASK DELETION</strong><button type="button" class="btn secondary small" data-del-cancel>&times; Close</button></div>
+  <div class="dlg-body" style="display:flex;flex-direction:column;gap:14px">
+    <div>
+      <strong style="font-size:18px;display:block;margin-bottom:6px">Do you confirm to delete?</strong>
+      <p class="small muted" style="margin:0">Task: <strong id="del-task-title"></strong></p>
+      <p class="small muted" style="margin:6px 0 0">This permanently removes the task, subtasks, proofs, and history from Pulse and the Slack List, and records the deletion in the Audit Log.</p>
+    </div>
+    <form method="post" id="del-confirm-form" style="display:flex;justify-content:flex-end;gap:10px;margin:0">
+      <input type="hidden" name="taskId" id="del-task-id">
+      <input type="hidden" name="back" id="del-task-back">
+      <input type="hidden" name="confirmed" value="1">
+      <button type="button" class="btn secondary small" data-del-cancel>Cancel</button>
+      <button type="submit" class="btn danger small">Yes, Confirm Delete</button>
+    </form>
+  </div>
+</dialog>`;
 }
 
 export function renderShell(input: {

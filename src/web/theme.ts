@@ -1018,6 +1018,38 @@ export const CLIENT_JS = String.raw`
   }
 
   var taskDlg = $('#task-dialog');
+  var delDlg = $('#delete-confirm-dialog');
+  if (delDlg) {
+    var delForm = $('#del-confirm-form', delDlg);
+    var delTitleEl = $('#del-task-title', delDlg);
+    var delIdEl = $('#del-task-id', delDlg);
+    var delBackEl = $('#del-task-back', delDlg);
+    $$('[data-del-cancel]', delDlg).forEach(function (b) {
+      b.addEventListener('click', function () { delDlg.close(); });
+    });
+    delDlg.addEventListener('click', function (e) { if (e.target === delDlg) delDlg.close(); });
+    document.addEventListener('click', function (e) {
+      var trig = e.target && e.target.closest ? e.target.closest('[data-delete-trigger]') : null;
+      if (!trig) return;
+      e.preventDefault();
+      var taskId = trig.getAttribute('data-task-id') || '';
+      var title = trig.getAttribute('data-task-title') || taskId;
+      var action = trig.getAttribute('data-delete-action') || '/app/tasks/delete';
+      var back = trig.getAttribute('data-delete-back') || (location.pathname + location.search);
+      if (typeof delDlg.showModal === 'function' && delForm && delIdEl && delBackEl && delTitleEl) {
+        delForm.setAttribute('action', action);
+        delIdEl.value = taskId;
+        delBackEl.value = back;
+        delTitleEl.textContent = title;
+        delDlg.showModal();
+      } else if (window.confirm('Do you confirm to delete "' + title + '"?') && delForm && delIdEl && delBackEl) {
+        delForm.setAttribute('action', action);
+        delIdEl.value = taskId;
+        delBackEl.value = back;
+        delForm.submit();
+      }
+    });
+  }
   var quickDlg = $('#quick-assign-dialog');
   if (taskDlg) {
     var closeBtn = $('[data-dlg-close]', taskDlg);

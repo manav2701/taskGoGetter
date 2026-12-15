@@ -198,6 +198,22 @@ export async function createAndNotifyTasks(deps: {
         },
       ]);
 
+      await recordAppEvent(db, {
+        level: 'info',
+        category: 'task_created',
+        message: `${actorId} created task "${row.title}" (${itemId}) -> ${row.ownerSlackId} (due ${row.dueDate}).`,
+        meta: {
+          taskId: itemId,
+          title: row.title,
+          ownerSlackId: row.ownerSlackId,
+          dueDate: row.dueDate,
+          company: row.company,
+          teamId: row.teamId ?? null,
+          priority: row.priority,
+          actorId,
+        },
+      });
+
       created.push({
         slackItemId: itemId,
         title: row.title,

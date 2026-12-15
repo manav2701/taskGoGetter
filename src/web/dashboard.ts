@@ -3,6 +3,7 @@ import type { AppConfig } from '../config/env.js';
 import type { SqlExecutor } from '../db/pool.js';
 import { listPendingReviewQueue } from '../db/repositories/proofs.js';
 import { listOpenTasks } from '../db/repositories/tasks.js';
+import { listAuditActivityEvents } from '../db/repositories/telemetry.js';
 import { listAuditVerdicts } from '../db/repositories/verdicts.js';
 import { getLocalParts } from '../engine/dates.js';
 import type { SocketHealthState } from '../slack/app.js';
@@ -102,6 +103,33 @@ export async function renderAuditCsv(db: SqlExecutor): Promise<string> {
         e.summary,
         e.reasoning,
         e.missing,
+      ]
+        .map(escapeCsvCell)
+        .join(','),
+    );
+  }
+  return lines.join('\r\n') + '\r\n';
+}
+
+export async function renderAuditChangesCsv(db: SqlExecutor): Promise<string> {
+  const events = await listAuditActivityEvents(db, { limit: 500 });
+  const headers = ['event_id', 'created_at', 'category', 'message', 'task_id', 'actor', 'meta_json'];
+  const lines = [headers.join(',')];
+  for (const ev of events) {
+    const meta = ev.meta ?? {};
+    lines.push(
+      [
+        ev.id,
+        ev.createdAt.toISOString(),
+        ev.category,
+        ev.message,
+        typeof meta.taskId === 'string' ? meta.taskId : '',
+        typeof meta.actorName === 'string'
+          ? meta.actorName
+          : typeof meta.actorId === 'string'
+            ? meta.actorId
+            : '',
+        JSON.stringify(meta),
       ]
         .map(escapeCsvCell)
         .join(','),
