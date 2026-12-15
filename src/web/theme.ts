@@ -641,10 +641,10 @@ dialog.task-dialog::backdrop{background:rgba(30,30,30,.72);backdrop-filter:blur(
 .settings{display:grid;gap:16px;max-width:760px}
 
 /* Main Voice Agent Studio + Animated Mascot SVG Face */
-.va-studio-body{padding:16px 18px;display:grid;grid-template-columns:208px minmax(0,1fr);gap:18px;align-items:stretch;flex:1}
+.va-studio-body{padding:16px 18px;display:grid;grid-template-columns:176px minmax(0,1fr);gap:16px;align-items:stretch;flex:1}
 .va-left{display:flex;flex-direction:column;align-items:center;gap:8px}
 .va-stage{
-  position:relative;width:196px;height:196px;padding:0;
+  position:relative;width:164px;height:164px;padding:0;
   border:1px solid var(--ink);border-radius:0;background:#f7f5ef;
   cursor:pointer;overflow:hidden;transition:border-color .2s ease,background-color .2s ease;
   --va-talk:0;
