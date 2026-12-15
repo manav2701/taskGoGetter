@@ -198,6 +198,7 @@ export async function renderCalendar(ctx: PageCtx): Promise<PageResult> {
           .map((p) => `<option value="${escapeHtml(p.slackUserId)}">${escapeHtml(p.displayName)}</option>`)
           .join('')}</select></label>
         <label class="f">Due date<input type="date" name="dueDate" value="${escapeHtml(todayIso)}" required></label>
+        <label class="f">Due time<input type="time" name="dueTime" value="18:00"></label>
         <label class="f">Priority<select name="priority">${priOpts}</select></label>
       </div>
       <label class="f">Done when (optional if AI elaborates)

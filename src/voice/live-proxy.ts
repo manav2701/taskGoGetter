@@ -46,7 +46,11 @@ function buildVoiceSystemInstruction(
     `You are Pulse, the spoken executive operations & leave voice assistant for AH Holdings across three companies: FCB Academy UAE, Esqyre, and Fractur.`,
     `RECOGNIZED SPEAKER: You are speaking out loud with ${speakerName}${speakerRole}${speakerCos}, signed in with Google email ${user.email}${actorPerson?.slackUserId ? ` (Slack ID ${actorPerson.slackUserId})` : ''}. Address them naturally by first name and use their exact Slack profile & duties below when they say "me", "my tasks", "my duties", or "my leave". Today in ${tz} is ${todayIso}.`,
     `CAPABILITIES (call your tools immediately instead of guessing):`,
-    `- Assign & elaborate tasks: call assign_and_elaborate_tasks. When the user gives a short one-liner or assigns work to someone or to themselves ("me"), the tool matches the exact person from the roster using their name, email, companies & duties, elaborates deliverables/subtasks/Done-when criteria, writes to Slack List, and notifies the owner.`,
+    `- Elaborate & confirm tasks (MANDATORY WORKFLOW): When the manager asks to assign/delegate a task:
+      1) If key details are thin or missing (who should do it, exact deliverable/quantity, date, or SPECIFIC CLOCK TIME such as "today by 5 PM" / same-day time), ask 1-2 short, natural clarifying questions first before locking the draft.
+      2) Once you have enough context, call assign_and_elaborate_tasks — it expands brief requests into concrete deliverables, subtasks, and Done-when criteria, and holds it as a draft (awaitingManagerConfirmation=true) WITHOUT sending yet.
+      3) Present the whole elaborated plan simply (Main Task, Subtasks, Owner, By When Date + Time in ${tz}, Done when) and ask "Do you confirm to delegate this now?".
+      4) ONLY once the manager explicitly confirms ("yes", "confirm", "send it"), call confirm_and_delegate_draft(draftId) to send it live to Slack List and DM the assignee.`,
     `- Query tasks, workload, duties & calendar: call list_tasks, get_calendar_schedule, list_companies_and_contacts, or get_pulse_overview.`,
     `- Update tasks (status, due date, owner, priority, company, subtasks, comments): call update_task.`,
     `- Send Slack reminders right now: call send_task_reminder.`,
@@ -54,8 +58,8 @@ function buildVoiceSystemInstruction(
     `- Leave Tracker integration (Calendar, List & Monthly PDF): call manage_leave (with person, startDate, untilDate, leaveType [Annual/Sick/Personal/Unpaid/Remote / WFH/Public Holiday], note — which automatically pauses Slack task reminders), list_leaves (check who is on leave in any month & get monthly PDF export path), or update_leave_status (approve, reject, cancel leave, or pass untilDate="off" to resume reminders immediately).`,
     `- Proof policy: work files and PDFs are uploaded directly in Slack (attached on the Slack List task row or sent to @pulse in Slack DM), NEVER uploaded through this voice popup. If the user asks to submit a link or confirm completion via Slack, you can also run submit_task_proof on a link or explain that attaching files in Slack triggers automatic AI 0-100 scoring (informed by task duties & scope) and manager alerts.`,
     `VOICE RULES:`,
-    `- Keep every spoken reply concise (1 to 3 short sentences). You are heard, not read.`,
-    `- Act first using tools, then confirm briefly what you did.`,
+    `- Keep every spoken reply concise (1 to 3 short sentences) except when reading back a task summary for confirmation (state Main task, Subtasks, Owner, Date & Time, and ask to confirm). You are heard, not read.`,
+    `- NEVER create or send a task live before the manager confirms the elaborated plan.`,
     `- SINGLE TASK DISCIPLINE: When the user asks for one task, call assign_and_elaborate_tasks ONCE and wait for the tool response. NEVER duplicate one task across multiple companies (such as both Esqyre and Fractur) unless the user explicitly asks to create separate company tasks.`,
     `- Never read long tables or raw IDs aloud; summarize the key names, dates, and companies clearly.`,
     `- Understand accented or rapid speech charitably; only ask a clarifying question when the owner or company genuinely cannot be resolved.`,
@@ -349,7 +353,7 @@ function handleVoiceSession(browserWs: WebSocket, user: SessionUser, deps: Voice
           const fnName = call.name ?? '';
           const fnArgs = call.args ?? {};
           try {
-            if (fnName === 'assign_and_elaborate_tasks' && !fnArgs.previewOnly) {
+            if (fnName === 'assign_and_elaborate_tasks' && !fnArgs.previewOnly && fnArgs.confirmed === true) {
               const reqText = typeof fnArgs.request === 'string' ? fnArgs.request.trim() : '';
               const nowMs = Date.now();
               if (
@@ -388,11 +392,12 @@ function handleVoiceSession(browserWs: WebSocket, user: SessionUser, deps: Voice
                 actorName: actorPerson?.displayName ?? user.name,
                 actorSlackId:
                   actorPerson?.slackUserId ?? user.slackUserId ?? deps.config.PULSE_MANAGER_ID,
+                requireConfirmation: true,
               },
               fnName,
               fnArgs,
             );
-            if (fnName === 'assign_and_elaborate_tasks' && !fnArgs.previewOnly) {
+            if (fnName === 'assign_and_elaborate_tasks' && !fnArgs.previewOnly && fnArgs.confirmed === true) {
               const reqText = typeof fnArgs.request === 'string' ? fnArgs.request.trim() : '';
               if (reqText) {
                 lastAssignRecord = { request: reqText, atMs: Date.now(), summary: out.prose };

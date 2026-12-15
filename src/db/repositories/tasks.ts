@@ -14,6 +14,7 @@ interface TaskRow {
   title: string;
   owner_slack_id: string | null;
   due_date: string | Date | null;
+  due_time: string | null;
   status: TaskStatus;
   done_when: string | null;
   company: string | null;
@@ -82,6 +83,7 @@ function mapTaskRow(row: TaskRow): TaskRecord {
     title: row.title,
     ownerSlackId: row.owner_slack_id,
     dueDate: normalizeDate(row.due_date),
+    dueTime: row.due_time ?? null,
     status: row.status,
     doneWhen: row.done_when,
     company: row.company ?? null,
@@ -102,6 +104,7 @@ function mapTaskRow(row: TaskRow): TaskRecord {
 const TASK_COLUMNS = `
   slack_list_id, slack_item_id, title, owner_slack_id,
   TO_CHAR(due_date, 'YYYY-MM-DD') AS due_date,
+  due_time,
   status, done_when, company, team_id, priority, description, subtasks, tags,
   proof_link, proof_file_ids,
   created_by, created_at, updated_at, archived
@@ -116,23 +119,24 @@ export async function upsertTasks(db: SqlExecutor, inputs: UpsertTaskInput[]): P
         `
         INSERT INTO tasks (
           slack_list_id, slack_item_id, title, owner_slack_id,
-          due_date, status, done_when, company, team_id, priority, description, subtasks, tags,
+          due_date, due_time, status, done_when, company, team_id, priority, description, subtasks, tags,
           proof_link, proof_file_ids, created_by, updated_at, archived
         )
         VALUES (
-          $1, $2, $3, $4, $5::date, $6, $7, $8, $9, $10, $11, $12::jsonb, $13::jsonb,
-          $14, $15::jsonb, $16, NOW(), FALSE
+          $1, $2, $3, $4, $5::date, $6, $7, $8, $9, $10, $11, $12, $13::jsonb, $14::jsonb,
+          $15, $16::jsonb, $17, NOW(), FALSE
         )
         ON CONFLICT (slack_item_id) DO UPDATE SET
           slack_list_id = EXCLUDED.slack_list_id,
           title = EXCLUDED.title,
           owner_slack_id = EXCLUDED.owner_slack_id,
           due_date = EXCLUDED.due_date,
+          due_time = COALESCE(EXCLUDED.due_time, tasks.due_time),
           status = EXCLUDED.status,
           done_when = EXCLUDED.done_when,
           company = COALESCE(EXCLUDED.company, tasks.company),
           team_id = COALESCE(EXCLUDED.team_id, tasks.team_id),
-          priority = CASE WHEN $17 THEN EXCLUDED.priority ELSE tasks.priority END,
+          priority = CASE WHEN $18 THEN EXCLUDED.priority ELSE tasks.priority END,
           description = COALESCE(EXCLUDED.description, tasks.description),
           subtasks = CASE
             WHEN jsonb_array_length(EXCLUDED.subtasks) > 0 THEN EXCLUDED.subtasks
@@ -156,6 +160,7 @@ export async function upsertTasks(db: SqlExecutor, inputs: UpsertTaskInput[]): P
           item.title,
           item.ownerSlackId,
           item.dueDate,
+          item.dueTime ?? null,
           item.status,
           item.doneWhen,
           item.company ?? null,
@@ -307,6 +312,7 @@ export async function updateTaskLocalFields(
     title: string;
     ownerSlackId: string | null;
     dueDate: string | null;
+    dueTime: string | null;
     status: TaskStatus;
     doneWhen: string | null;
     company: string | null;
@@ -333,6 +339,10 @@ export async function updateTaskLocalFields(
   if (patch.dueDate !== undefined) {
     params.push(patch.dueDate);
     sets.push(`due_date = $${params.length}::date`);
+  }
+  if (patch.dueTime !== undefined) {
+    params.push(patch.dueTime);
+    sets.push(`due_time = $${params.length}`);
   }
   if (patch.status !== undefined) {
     params.push(patch.status);

@@ -33,6 +33,7 @@ import type { ProofPipeline } from '../proof/pipeline.js';
 import {
   buildBlockedCheckinBlocks,
   buildBlockedManagerAlertBlocks,
+  buildFridayManagerSummaryBlocks,
   buildNudgeDmBlocks,
   buildRung4ChannelBlocks,
   buildRung4ManagerSummaryBlocks,
@@ -47,6 +48,7 @@ import {
   countWorkdaysBetween,
   diffCalendarDays,
   getLocalParts,
+  isFridayInZone,
   isWeekendInZone,
   localDateTimeToUtc,
 } from './dates.js';
@@ -405,7 +407,58 @@ export class TaskSweeper {
       tasksSeen = listSync.tasksSeen;
       errorCount += listSync.errorCount;
 
-      if (isWeekendInZone(now, config.TZ)) {
+      const localNow = getLocalParts(now, config.TZ);
+      const todayIso = localNow.dateIso;
+      const openTasks = await listOpenTasks(db);
+
+      // Friday End-of-Week Manager Notification: alert manager of all incomplete tasks (overdue or due this week)
+      if (isFridayInZone(now, config.TZ) && localNow.hour >= 12) {
+        const weekEndIso = addCalendarDays(todayIso, 1);
+        const incompleteThisWeek = openTasks.filter(
+          (t) =>
+            t.status !== 'Done' &&
+            t.status !== 'Submitted' &&
+            t.dueDate &&
+            t.dueDate <= weekEndIso,
+        );
+        if (incompleteThisWeek.length > 0 && config.PULSE_MANAGER_ID) {
+          const fridayKey = `friday_digest:${todayIso}`;
+          let alreadySentFriday = false;
+          if (config.DRY_RUN) {
+            alreadySentFriday = this.dryRunSentMemo.has(fridayKey);
+          } else {
+            const existing = await db.query(
+              `SELECT 1 FROM app_events WHERE category = 'friday_manager_digest' AND meta->>'dateIso' = $1 LIMIT 1`,
+              [todayIso],
+            );
+            alreadySentFriday = existing.rows.length > 0;
+          }
+          if (!alreadySentFriday) {
+            await slack.postMessage({
+              kind: 'dm',
+              userId: config.PULSE_MANAGER_ID,
+              text: `Friday end-of-week incomplete tasks (${incompleteThisWeek.length})`,
+              blocks: buildFridayManagerSummaryBlocks(incompleteThisWeek, todayIso),
+              contextLabel: `friday_digest:${todayIso}`,
+            });
+            if (config.DRY_RUN) {
+              this.dryRunSentMemo.add(fridayKey);
+            } else {
+              await recordAppEvent(db, {
+                level: 'info',
+                category: 'friday_manager_digest',
+                message: `Sent Friday end-of-week incomplete tasks digest (${incompleteThisWeek.length} tasks).`,
+                meta: { dateIso: todayIso, taskCount: incompleteThisWeek.length },
+              });
+            }
+          }
+        }
+      }
+
+      const hasTimedOpenToday = openTasks.some(
+        (t) => Boolean(t.dueTime) && t.status !== 'Done' && t.status !== 'Submitted',
+      );
+      if (isWeekendInZone(now, config.TZ) && !hasTimedOpenToday) {
         await finishSweepRun(db, runId, {
           status: 'ok',
           tasksSeen,
@@ -425,8 +478,6 @@ export class TaskSweeper {
       }
 
       // 3 & 4. Load open tasks + batch load owners + active leaves + nudge state
-      const todayIso = getLocalParts(now, config.TZ).dateIso;
-      const openTasks = await listOpenTasks(db);
       const ownerIds = Array.from(
         new Set(openTasks.map((t) => t.ownerSlackId).filter((id): id is string => Boolean(id))),
       );
@@ -470,7 +521,7 @@ export class TaskSweeper {
           job: {
             kind: 'dm',
             userId: task.ownerSlackId!,
-            text: `Pulse reminder (rung ${rung}): ${task.title} (due ${task.dueDate})`,
+            text: `Pulse reminder (rung ${rung}): ${task.title} (due ${task.dueDate}${task.dueTime ? ` at ${task.dueTime}` : ''})`,
             blocks: buildNudgeDmBlocks(task, rung),
             contextLabel: `task:${task.slackItemId}:rung${rung}`,
           },
@@ -536,15 +587,15 @@ export class TaskSweeper {
         }
       }
 
-      // Rung 4 channel posts + manager summary — only for rungs this sweep actually
-      // claimed, so a re-run never re-posts an escalation to the channel.
-      const rung4Tasks: TaskRecord[] = claimedNudges
-        .filter((n) => n.rung === 4)
+      // Final +3d overdue escalation (Rung 5 for timed tasks, Rung 4 for untimed legacy rows):
+      // channel posts + manager summary, only for newly claimed escalations.
+      const finalEscalationTasks: TaskRecord[] = claimedNudges
+        .filter((n) => (n.task.dueTime ? n.rung === 5 : n.rung === 4))
         .map((n) => n.task);
-      if (rung4Tasks.length > 0) {
+      if (finalEscalationTasks.length > 0) {
         const extraJobs: OutboundMessageJob[] = [];
         if (config.RUNG4_POST_TO_CHANNEL && config.PULSE_CHANNEL_ID) {
-          for (const task of rung4Tasks) {
+          for (const task of finalEscalationTasks) {
             extraJobs.push({
               kind: 'channel',
               channelId: config.PULSE_CHANNEL_ID,
@@ -557,8 +608,8 @@ export class TaskSweeper {
         extraJobs.push({
           kind: 'dm',
           userId: config.PULSE_MANAGER_ID,
-          text: `Rung 4 escalation summary: ${rung4Tasks.length} overdue task(s)`,
-          blocks: buildRung4ManagerSummaryBlocks(rung4Tasks),
+          text: `Final +3d overdue escalation summary: ${finalEscalationTasks.length} incomplete task(s)`,
+          blocks: buildRung4ManagerSummaryBlocks(finalEscalationTasks),
           contextLabel: 'rung4_manager_summary',
         });
 

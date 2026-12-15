@@ -56,6 +56,33 @@ export function isWeekendInZone(date: Date, timeZone = 'Asia/Dubai'): boolean {
   return weekday === 5 || weekday === 6;
 }
 
+export function isFridayInZone(date: Date, timeZone = 'Asia/Dubai'): boolean {
+  return getLocalParts(date, timeZone).weekday === 5;
+}
+
+export function normalizeDueTime(raw: string | null | undefined): string | null {
+  if (!raw) return null;
+  const trimmed = raw.trim();
+  const match = trimmed.match(/^(\d{1,2}):(\d{2})(?:\s*(am|pm))?$/i);
+  if (!match) return null;
+  let hour = Number(match[1]);
+  const minute = Number(match[2]);
+  const ampm = match[3]?.toLowerCase();
+  if (ampm === 'pm' && hour < 12) hour += 12;
+  if (ampm === 'am' && hour === 12) hour = 0;
+  if (!Number.isInteger(hour) || !Number.isInteger(minute) || hour < 0 || hour > 23 || minute < 0 || minute > 59) {
+    return null;
+  }
+  return `${String(hour).padStart(2, '0')}:${String(minute).padStart(2, '0')}`;
+}
+
+export function parseTimeHHMM(raw: string | null | undefined): { hour: number; minute: number } | null {
+  const norm = normalizeDueTime(raw);
+  if (!norm) return null;
+  const [h, m] = norm.split(':').map(Number);
+  return { hour: h!, minute: m! };
+}
+
 export function addCalendarDays(dateIso: string, deltaDays: number): string {
   const [y, m, d] = dateIso.split('-').map(Number);
   const dt = new Date(Date.UTC(y!, m! - 1, d! + deltaDays));

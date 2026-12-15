@@ -55,6 +55,11 @@ export async function runPulseAssistantTurn(input: {
     `Today in ${ctx.config.TZ} is ${todayIso}. Surface: ${channelLabel}.`,
     `Caller: ${ctx.actorName ?? ctx.actorEmail ?? ctx.actorSlackId ?? 'Team member'} (email: ${ctx.actorEmail ?? 'unknown'}). Recognize them by name, role, companies, and duties from CURRENT LOGGED-IN USER below, and map "me" / "myself" / "I" directly to them.`,
     `Use tools whenever the user asks to inspect, create, elaborate, update, remind, verify tasks, or check/manage Leave Tracker records.`,
+    `MANDATORY DELEGATION CONFIRMATION RULE:`,
+    `1. If the manager gave sparse details (missing who, target deliverable/scope, date, or SPECIFIC CLOCK TIME — including same-day deadlines like "today at 5pm"), ask 1-2 crisp follow-up questions before drafting or finalizing.`,
+    `2. Always call assign_and_elaborate_tasks first to elaborate the task into concrete deliverables, subtasks, date + time, and Done-when criteria. It saves a draft (awaitingManagerConfirmation=true) and does NOT delegate yet.`,
+    `3. Show the manager a clean, simple summary with: Main Task, Subtasks, Owner & Company, By When (Date + Time), and Done when — and ask them to confirm.`,
+    `4. ONLY once the manager explicitly says yes / confirms, call confirm_and_delegate_draft(draftId) to send it live to Slack.`,
     `When calling a tool, set mode="call_tool", tool_name to the exact tool name, and tool_args_json to a valid JSON object string.`,
     `When you have the answer ready, set mode="reply" and give a crisp, plain-text (or Slack mrkdwn if surface=slack) answer.`,
     ``,
@@ -102,7 +107,11 @@ export async function runPulseAssistantTurn(input: {
     }
 
     try {
-      const result = await executePulseTool(ctx, turn.data.tool_name, parsedArgs);
+      const result = await executePulseTool(
+        { ...ctx, requireConfirmation: ctx.requireConfirmation ?? true },
+        turn.data.tool_name,
+        parsedArgs,
+      );
       toolsUsed.push({ name: turn.data.tool_name, ok: true, summary: result.prose });
       observations.push(
         `Tool ${turn.data.tool_name} succeeded:\nSummary: ${result.prose}\nData: ${JSON.stringify(

@@ -66,7 +66,7 @@ export async function getNudgeSummariesForTasks(
     const summary = map.get(row.task_id);
     if (!summary) continue;
 
-    if (row.rung >= 1 && row.rung <= 4) {
+    if (row.rung >= 1 && row.rung <= 5) {
       summary.totalNudgesSent += 1;
       if (row.rung > summary.highestRungSent) {
         summary.highestRungSent = row.rung as RungNumber;
@@ -92,7 +92,7 @@ export async function recordNudgeIfAbsent(
   db: SqlExecutor,
   input: {
     taskId: string;
-    rung: 1 | 2 | 3 | 4;
+    rung: 1 | 2 | 3 | 4 | 5;
     dueDateSnapshot: string;
     slackTs: string | null;
     channelId: string | null;
@@ -140,7 +140,7 @@ export async function claimNudgeRung(
   db: SqlExecutor,
   input: {
     taskId: string;
-    rung: 1 | 2 | 3 | 4;
+    rung: 1 | 2 | 3 | 4 | 5;
     dueDateSnapshot: string;
     dryRun: boolean;
   },
@@ -161,7 +161,7 @@ export async function recordNudgeDelivery(
   db: SqlExecutor,
   input: {
     taskId: string;
-    rung: 1 | 2 | 3 | 4;
+    rung: 1 | 2 | 3 | 4 | 5;
     dueDateSnapshot: string;
     slackTs: string | null;
     channelId: string | null;
@@ -180,7 +180,7 @@ export async function recordNudgeDelivery(
 /** Undoes a claim whose send failed, so the rung is retried on the next sweep. */
 export async function releaseNudgeClaim(
   db: SqlExecutor,
-  input: { taskId: string; rung: 1 | 2 | 3 | 4; dueDateSnapshot: string },
+  input: { taskId: string; rung: 1 | 2 | 3 | 4 | 5; dueDateSnapshot: string },
 ): Promise<void> {
   await db.query(
     `DELETE FROM nudges

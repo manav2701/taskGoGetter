@@ -28,6 +28,7 @@ export interface TaskRecord {
   title: string;
   ownerSlackId: string | null;
   dueDate: string | null; // YYYY-MM-DD in Asia/Dubai
+  dueTime?: string | null; // HH:MM (24h in Asia/Dubai)
   status: TaskStatus;
   doneWhen: string | null;
   company?: string | null;
@@ -50,6 +51,7 @@ export interface UpsertTaskInput {
   title: string;
   ownerSlackId: string | null;
   dueDate: string | null;
+  dueTime?: string | null;
   status: TaskStatus;
   doneWhen: string | null;
   company?: string | null;
@@ -63,7 +65,7 @@ export interface UpsertTaskInput {
   createdBy: string | null;
 }
 
-export type RungNumber = 0 | 1 | 2 | 3 | 4;
+export type RungNumber = 0 | 1 | 2 | 3 | 4 | 5;
 
 export interface NudgeRecord {
   id: number;
@@ -205,6 +207,7 @@ export interface DraftTaskProposal {
   resolvedOwnerId: string | null;
   ownerMatchNote: string | null;
   dueDate: string | null; // YYYY-MM-DD
+  dueTime?: string | null; // HH:MM (24h in Asia/Dubai)
   dateNote: string | null;
   doneWhen: string;
   company?: string | null;

@@ -58,6 +58,7 @@ interface RowView {
   title: string;
   ownerId: string | null;
   dueDate: string | null;
+  dueTime: string | null;
   company: string | null;
   priority: string;
   description: string;
@@ -87,11 +88,14 @@ function planRow(index: number | string, row: RowView, people: PersonWithLoad[],
           <label class="f col-2"><span>Priority</span>
             <select name="priority_${index}">${priorityOptions(row.priority)}</select>
           </label>
-          <label class="f col-2"><span>Due</span>
+          <label class="f col-2"><span>Due date</span>
             <input type="date" name="due_${index}" value="${escapeHtml(row.dueDate ?? '')}" min="${escapeHtml(todayIso)}">
             ${hint(row.hints.due)}
           </label>
-          <label class="f col-2"><span>&nbsp;</span><span class="hint">Skips Fri/Sat nudges</span></label>
+          <label class="f col-2"><span>Due time</span>
+            <input type="time" name="dueTime_${index}" value="${escapeHtml(row.dueTime ?? '18:00')}">
+            <span class="hint">Asia/Dubai (50% / 85% / due)</span>
+          </label>
           <label class="f wide"><span>Brief / Scope</span>
             <textarea name="desc_${index}" rows="2" maxlength="2000" placeholder="Detailed context or target scope for the assignee…">${escapeHtml(row.description)}</textarea>
           </label>
@@ -124,6 +128,7 @@ function rowFromProposal(t: DraftTaskProposal, validated: boolean): RowView {
     title: t.title,
     ownerId: t.resolvedOwnerId,
     dueDate: t.dueDate,
+    dueTime: t.dueTime ?? '18:00',
     company: t.company ?? null,
     priority: t.priority ?? 'normal',
     description: t.description ?? '',
@@ -148,6 +153,7 @@ function renderPlanReview(
       title: '',
       ownerId: null,
       dueDate: null,
+      dueTime: '18:00',
       company: null,
       priority: 'normal',
       description: '',

@@ -10,7 +10,7 @@ import {
   listLeaveEntries,
   updateLeaveStatus,
 } from '../db/repositories/leave.js';
-import { saveTaskDraft } from '../db/repositories/drafts.js';
+import { getTaskDraft, saveTaskDraft } from '../db/repositories/drafts.js';
 import { getActiveRoster, listPeopleWithLoad, setPersonOnLeaveUntil } from '../db/repositories/people.js';
 import { listPendingReviewQueue } from '../db/repositories/proofs.js';
 import {
@@ -41,9 +41,10 @@ import {
   getLocalParts,
   isValidIsoDate,
   monthDateBounds,
+  normalizeDueTime,
   parseYearMonth,
 } from '../engine/dates.js';
-import { buildSubtasksFromStrings, createAndNotifyTasks } from '../plan/assign.js';
+import { assignDraftTasks, buildSubtasksFromStrings, createAndNotifyTasks } from '../plan/assign.js';
 import type { ProofPipeline } from '../proof/pipeline.js';
 import type { SlackUploadedFileMeta } from '../proof/downloader.js';
 import { approveSubmittedProof, sendBackSubmittedProof } from '../proof/review-actions.js';
@@ -74,6 +75,7 @@ export interface PulseToolContext {
   actorName?: string;
   actorSlackId?: string | null;
   pendingSlackFiles?: SlackUploadedFileMeta[];
+  requireConfirmation?: boolean;
 }
 
 export interface PulseToolDefinition {
@@ -149,14 +151,14 @@ export const PULSE_TOOLS: PulseToolDefinition[] = [
   {
     name: 'assign_and_elaborate_tasks',
     description:
-      'Delegate one or more tasks from a natural-language prompt. Automatically elaborates brief one-liners into concrete deliverables with subtasks and measurable Done-when criteria, assigns to the matched owner and company (FCB Academy UAE, Esqyre, Fractur), writes to the Slack List, and notifies the owner in Slack.',
+      'Elaborate one or more tasks from a manager request (with Main Task, Subtasks, Owner, Company, Date + exact Time in Asia/Dubai, and Done-when criteria). In interactive voice/chat sessions, saves a pending draft for Manager confirmation before sending live.',
     inputSchema: {
       type: 'object',
       properties: {
         request: {
           type: 'string',
           description:
-            'What needs doing, who should do it, when it is due, and which company it is for.',
+            'What needs doing, who should do it, exact date & time it is due (same-day deadlines allowed), and which company it is for.',
         },
         company: {
           type: 'string',
@@ -169,7 +171,11 @@ export const PULSE_TOOLS: PulseToolDefinition[] = [
         },
         dueDate: {
           type: 'string',
-          description: 'Optional fallback YYYY-MM-DD due date if none parsed from request.',
+          description: 'Optional fallback YYYY-MM-DD due date (today is valid for same-day deadlines).',
+        },
+        dueTime: {
+          type: 'string',
+          description: 'Optional 24h HH:MM deadline time in Asia/Dubai (e.g. "17:00" for 5pm). Defaults to "18:00".',
         },
         priority: {
           type: 'string',
@@ -177,16 +183,35 @@ export const PULSE_TOOLS: PulseToolDefinition[] = [
         },
         previewOnly: {
           type: 'boolean',
-          description: 'If true, returns the drafted/elaborated plan without creating tasks yet.',
+          description: 'If true, returns the drafted/elaborated plan for manager review without assigning yet.',
+        },
+        confirmed: {
+          type: 'boolean',
+          description: 'Set true ONLY after the manager has reviewed the elaborated plan and explicitly confirmed delegation.',
         },
       },
       required: ['request'],
     },
   },
   {
+    name: 'confirm_and_delegate_draft',
+    description:
+      'Confirm and execute a previously previewed/elaborated draft (by draftId), creating the task(s) in Slack List and sending Slack DMs to assignees. Call ONLY after the manager explicitly confirms.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        draftId: {
+          type: 'string',
+          description: 'The draftId returned by assign_and_elaborate_tasks.',
+        },
+      },
+      required: ['draftId'],
+    },
+  },
+  {
     name: 'update_task',
     description:
-      'Update an existing task (reassign owner, reschedule due date, change status/priority/company, add subtasks, toggle a subtask done, or add a comment). Syncs back to Slack List.',
+      'Update an existing task (reassign owner, reschedule due date or due time, change status/priority/company, add subtasks, toggle a subtask done, or add a comment). Syncs back to Slack List.',
     inputSchema: {
       type: 'object',
       properties: {
@@ -194,6 +219,7 @@ export const PULSE_TOOLS: PulseToolDefinition[] = [
         taskTitle: { type: 'string', description: 'Task title fragment if taskId is not known.' },
         status: { type: 'string', enum: [...TASK_STATUSES] },
         dueDate: { type: 'string', description: 'YYYY-MM-DD' },
+        dueTime: { type: 'string', description: 'HH:MM 24h deadline time in Asia/Dubai (e.g. "17:00")' },
         owner: { type: 'string', description: 'New owner name, email, or Slack ID.' },
         company: { type: 'string', enum: [...COMPANIES] },
         priority: { type: 'string', enum: [...TASK_PRIORITIES] },
@@ -789,16 +815,36 @@ export async function executePulseTool(
         createdBy: actorId,
       }).catch(() => undefined);
 
+      const argDueTime = normalizeDueTime(
+        typeof rawArgs.dueTime === 'string' ? rawArgs.dueTime : undefined,
+      );
       const enriched = drafted.proposals.map((p) => ({
         ...p,
         resolvedOwnerId: p.resolvedOwnerId ?? fallbackOwnerRes.userId ?? null,
         dueDate: p.dueDate ?? fallbackDue,
+        dueTime: argDueTime ?? normalizeDueTime(p.dueTime) ?? '18:00',
         company: p.company ?? defaultCompany ?? null,
       }));
 
+      const nameMap = new Map(roster.map((p) => [p.slackUserId, p.displayName]));
+      const formatPlanSummary = (items: typeof enriched): string =>
+        items
+          .map((p, idx) => {
+            const ownerName = p.resolvedOwnerId
+              ? (nameMap.get(p.resolvedOwnerId) ?? p.resolvedOwnerId)
+              : (p.ownerHint || 'Unassigned');
+            const subLines = p.subtasks?.length
+              ? ` | Subtasks: ${p.subtasks.map((s, si) => `${si + 1}) ${s}`).join('; ')}`
+              : '';
+            return `[${idx + 1}] Main task: ${p.title} | Owner: ${ownerName}${
+              p.company ? ` (${p.company})` : ''
+            } | By when: ${p.dueDate} at ${p.dueTime ?? '18:00'} Asia/Dubai${subLines} | Done when: ${p.doneWhen}`;
+          })
+          .join('\n');
+
       if (rawArgs.previewOnly) {
         return {
-          prose: `Drafted ${enriched.length} elaborated task${enriched.length === 1 ? '' : 's'} for review.`,
+          prose: `Drafted ${enriched.length} elaborated task${enriched.length === 1 ? '' : 's'} for review:\n${formatPlanSummary(enriched)}`,
           data: { previewOnly: true, proposals: enriched },
         };
       }
@@ -821,6 +867,28 @@ export async function executePulseTool(
             .map((p) => p.displayName)
             .join(', ')}.`,
           data: { needsClarification: true, draftId, proposals: enriched },
+        };
+      }
+
+      if (ctx.requireConfirmation && rawArgs.confirmed !== true) {
+        const draftId = crypto.randomUUID();
+        await saveTaskDraft(ctx.db, {
+          id: draftId,
+          createdBy: actorId,
+          listId: ctx.config.PULSE_LIST_ID,
+          prompt: request,
+          tasks: enriched,
+        });
+        return {
+          prose:
+            `Elaborated ${enriched.length} task${enriched.length === 1 ? '' : 's'} (awaiting Manager confirmation — NOT delegated yet):\n` +
+            `${formatPlanSummary(enriched)}\n` +
+            `Present this simple summary to the manager (Main task, Subtasks, Owner, By when Date + Time, Done when) and ask them to confirm before calling confirm_and_delegate_draft (draftId=${draftId}).`,
+          data: {
+            awaitingManagerConfirmation: true,
+            draftId,
+            proposals: enriched,
+          },
         };
       }
 
@@ -862,6 +930,7 @@ export async function executePulseTool(
           title: p.title,
           ownerSlackId: p.resolvedOwnerId!,
           dueDate: p.dueDate!,
+          dueTime: p.dueTime ?? '18:00',
           doneWhen: p.doneWhen,
           company: p.company ?? null,
           priority: p.priority ?? 'normal',
@@ -873,23 +942,67 @@ export async function executePulseTool(
         contextTag: `agent_assign:${Date.now()}`,
       });
 
-      const nameMap = new Map(roster.map((p) => [p.slackUserId, p.displayName]));
       const dedupNote =
         deduplicated.length > 0
           ? ` (skipped ${deduplicated.length} recent duplicate${deduplicated.length === 1 ? '' : 's'})`
           : '';
       return {
-        prose: `Created ${res.created.length} task${res.created.length === 1 ? '' : 's'}${
+        prose: `Confirmed & delegated ${res.created.length} task${res.created.length === 1 ? '' : 's'}${
           ctx.config.DRY_RUN ? ' (dry run: Slack DMs logged)' : ` and notified ${res.ownersNotified} owner(s) in Slack`
         }: ${res.created
           .map(
             (c) =>
               `${c.company ? `[${c.company}] ` : ''}${c.title} -> ${
                 nameMap.get(c.ownerSlackId) ?? c.ownerSlackId
-              } (due ${c.dueDate})`,
+              } (due ${c.dueDate}${c.dueTime ? ` at ${c.dueTime}` : ''})`,
           )
           .join('; ')}.${dedupNote}`,
         data: { created: res.created, failed: res.failed, ownersNotified: res.ownersNotified, deduplicated },
+      };
+    }
+
+    case 'confirm_and_delegate_draft': {
+      const draftId = typeof rawArgs.draftId === 'string' ? rawArgs.draftId.trim() : '';
+      if (!draftId) throw new Error('draftId is required.');
+      const draft = await getTaskDraft(ctx.db, draftId);
+      if (!draft || draft.consumedAt) {
+        throw new Error(`Draft ${draftId} was already delegated or does not exist.`);
+      }
+      const resolvedRows = (draft.tasks ?? []).filter((t) => Boolean(t.resolvedOwnerId && t.dueDate));
+      if (resolvedRows.length === 0) {
+        throw new Error(`Draft ${draftId} has missing owner or due date; clarify details first.`);
+      }
+      const res = await assignDraftTasks({
+        db: ctx.db,
+        slack: ctx.slack,
+        listRepo: ctx.listRepo,
+        draftId,
+        rows: resolvedRows.map((t) => ({
+          title: t.title,
+          ownerSlackId: t.resolvedOwnerId!,
+          dueDate: t.dueDate!,
+          dueTime: t.dueTime ?? '18:00',
+          doneWhen: t.doneWhen,
+          company: t.company ?? null,
+          priority: t.priority ?? 'normal',
+          description: t.description ?? null,
+          subtasks: t.subtasks ?? [],
+        })),
+        actorId,
+        managerId: ctx.config.PULSE_MANAGER_ID,
+      });
+      const roster = await getActiveRoster(ctx.db);
+      const nameMap = new Map(roster.map((p) => [p.slackUserId, p.displayName]));
+      return {
+        prose: `Confirmed & delegated ${res.created.length} task${res.created.length === 1 ? '' : 's'} live to Slack: ${res.created
+          .map(
+            (c) =>
+              `${c.title} -> ${nameMap.get(c.ownerSlackId) ?? c.ownerSlackId} (due ${c.dueDate}${
+                c.dueTime ? ` at ${c.dueTime}` : ''
+              })`,
+          )
+          .join('; ')}.`,
+        data: { created: res.created, failed: res.failed, ownersNotified: res.ownersNotified },
       };
     }
 
@@ -910,6 +1023,10 @@ export async function executePulseTool(
       if (typeof rawArgs.dueDate === 'string' && isValidIsoDate(rawArgs.dueDate)) {
         patch.dueDate = rawArgs.dueDate;
         slackPatch.dueDate = rawArgs.dueDate;
+      }
+      if (typeof rawArgs.dueTime === 'string') {
+        const dt = normalizeDueTime(rawArgs.dueTime);
+        if (dt) patch.dueTime = dt;
       }
       if (typeof rawArgs.owner === 'string' && rawArgs.owner.trim()) {
         const ownerRes = await resolvePersonId(ctx, rawArgs.owner);

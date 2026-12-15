@@ -22,14 +22,20 @@ export const CALLBACK_IDS = {
 } as const;
 
 const RUNG_INTROS: Record<EscalationRung, string> = {
-  1: 'Quick heads-up — this task is coming up in 2 days:',
-  2: 'Due today — checking in on this task:',
-  3: 'This task is now 1 day overdue. Please submit proof, snooze, or flag a blocker:',
-  4: 'Escalation notice — this task is 3+ days overdue and has been flagged for review:',
+  1: 'Halfway checkpoint (~50% time elapsed) — checking progress on:',
+  2: 'Deadline approaching (~85% time elapsed / due today) — final heads-up:',
+  3: 'Task is DUE now — please submit proof or update status:',
+  4: 'Standardized Overdue Reminder (+1 day overdue) — please submit proof, snooze, or flag a blocker:',
+  5: 'Final Overdue Notice (+3 days overdue — escalated to Manager; no further reminders):',
 };
 
 function companyPrefix(task: TaskRecord): string {
   return task.company ? `[${task.company}] ` : '';
+}
+
+function formatDueText(task: TaskRecord): string {
+  if (!task.dueDate) return 'No due date';
+  return task.dueTime ? `${task.dueDate} at ${task.dueTime} (Asia/Dubai)` : task.dueDate;
 }
 
 export function buildNudgeDmBlocks(task: TaskRecord, rung: EscalationRung): KnownBlock[] {
@@ -39,7 +45,7 @@ export function buildNudgeDmBlocks(task: TaskRecord, rung: EscalationRung): Know
     rung,
   });
 
-  const dueText = task.dueDate ?? 'No due date';
+  const dueText = formatDueText(task);
   const doneWhenText = task.doneWhen || '_No definition of done set_';
   const priText = task.priority && task.priority !== 'normal' ? ` · Priority: *${task.priority.toUpperCase()}*` : '';
 
@@ -145,7 +151,7 @@ export function buildRung4ChannelBlocks(task: TaskRecord): KnownBlock[] {
       type: 'section',
       text: {
         type: 'mrkdwn',
-        text: `:warning: *Overdue task (3+ days past due)*\n*Task:* ${companyPrefix(task)}${task.title}\n*Owner:* ${ownerMention} · *Due:* ${task.dueDate ?? 'N/A'} · *Status:* ${task.status}`,
+        text: `:warning: *Overdue task (3+ days past due)*\n*Task:* ${companyPrefix(task)}${task.title}\n*Owner:* ${ownerMention} · *Due:* ${formatDueText(task)} · *Status:* ${task.status}`,
       },
     },
     {
@@ -163,7 +169,7 @@ export function buildRung4ChannelBlocks(task: TaskRecord): KnownBlock[] {
 export function buildRung4ManagerSummaryBlocks(tasks: TaskRecord[]): KnownBlock[] {
   const lines = tasks.map(
     (t) =>
-      `• *${companyPrefix(t)}${t.title}* — ${t.ownerSlackId ? `<@${t.ownerSlackId}>` : 'Unassigned'} (due ${t.dueDate ?? 'N/A'})`,
+      `• *${companyPrefix(t)}${t.title}* — ${t.ownerSlackId ? `<@${t.ownerSlackId}>` : 'Unassigned'} (due ${formatDueText(t)})`,
   );
 
   return [
@@ -171,7 +177,24 @@ export function buildRung4ManagerSummaryBlocks(tasks: TaskRecord[]): KnownBlock[
       type: 'section',
       text: {
         type: 'mrkdwn',
-        text: `*Rung 4 Escalation Summary* (${tasks.length} task${tasks.length === 1 ? '' : 's'} 3+ days overdue):\n${lines.join('\n')}`,
+        text: `:rotating_light: *Final +3d Overdue Escalation Summary* (${tasks.length} incomplete task${tasks.length === 1 ? '' : 's'}):\n${lines.join('\n')}`,
+      },
+    },
+  ];
+}
+
+export function buildFridayManagerSummaryBlocks(tasks: TaskRecord[], fridayIso: string): KnownBlock[] {
+  const lines = tasks.slice(0, 25).map(
+    (t) =>
+      `• *${companyPrefix(t)}${t.title}* — ${t.ownerSlackId ? `<@${t.ownerSlackId}>` : 'Unassigned'} (due ${formatDueText(t)} · status: ${t.status})`,
+  );
+
+  return [
+    {
+      type: 'section',
+      text: {
+        type: 'mrkdwn',
+        text: `:calendar: *End-of-Week (Friday ${fridayIso}) Incomplete Tasks Report* (${tasks.length} task${tasks.length === 1 ? '' : 's'} still open/overdue):\n${lines.join('\n')}`,
       },
     },
   ];

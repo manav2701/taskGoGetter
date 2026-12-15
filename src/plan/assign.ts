@@ -4,7 +4,7 @@ import { normalizeCompanyName } from '../db/repositories/contacts.js';
 import { getTaskDraft, markTaskDraftConsumed } from '../db/repositories/drafts.js';
 import { upsertTasks } from '../db/repositories/tasks.js';
 import { recordAppEvent } from '../db/repositories/telemetry.js';
-import { isValidIsoDate } from '../engine/dates.js';
+import { isValidIsoDate, normalizeDueTime } from '../engine/dates.js';
 import { buildAssignmentDmBlocks } from '../slack/blocks.js';
 import type { PulseSlackClient } from '../slack/client.js';
 import type { SlackListRepo } from '../slack/list-repo.js';
@@ -19,6 +19,7 @@ export interface PlanRowInput {
   title: string;
   ownerSlackId: string;
   dueDate: string;
+  dueTime?: string | null;
   doneWhen: string;
   company?: string | null;
   teamId?: number | null;
@@ -32,6 +33,7 @@ export interface ValidatedPlanRow {
   title: string;
   ownerSlackId: string;
   dueDate: string;
+  dueTime?: string | null;
   doneWhen: string;
   company: string | null;
   teamId?: number | null;
@@ -82,6 +84,7 @@ export function validatePlanRows(
     const doneWhen = raw.doneWhen.trim().slice(0, 1000);
     const owner = raw.ownerSlackId.trim();
     const due = raw.dueDate.trim();
+    const dueTime = normalizeDueTime(raw.dueTime) ?? '18:00';
     const company = normalizeCompanyName(raw.company);
     const priority = normalizePriority(raw.priority);
     const description = raw.description?.trim().slice(0, 2000) || null;
@@ -105,6 +108,7 @@ export function validatePlanRows(
         title,
         ownerSlackId: owner,
         dueDate: due,
+        dueTime,
         doneWhen,
         company,
         teamId: raw.teamId ?? null,
@@ -120,6 +124,7 @@ export function validatePlanRows(
       resolvedOwnerId: owner && context.activeOwnerIds.has(owner) ? owner : null,
       ownerMatchNote: ownerNote,
       dueDate: due && isValidIsoDate(due) ? due : null,
+      dueTime,
       dateNote,
       doneWhen,
       company,
@@ -138,6 +143,7 @@ export interface CreatedTask {
   title: string;
   ownerSlackId: string;
   dueDate: string;
+  dueTime?: string | null;
   company: string | null;
   teamId?: number | null;
   priority: TaskPriority;
@@ -184,6 +190,7 @@ export async function createAndNotifyTasks(deps: {
           title: row.title,
           ownerSlackId: row.ownerSlackId,
           dueDate: row.dueDate,
+          dueTime: normalizeDueTime(row.dueTime) ?? '18:00',
           status: 'Not started',
           doneWhen: row.doneWhen,
           company: row.company,
@@ -219,6 +226,7 @@ export async function createAndNotifyTasks(deps: {
         title: row.title,
         ownerSlackId: row.ownerSlackId,
         dueDate: row.dueDate,
+        dueTime: normalizeDueTime(row.dueTime) ?? '18:00',
         company: row.company,
         teamId: row.teamId ?? null,
         priority: row.priority,
@@ -256,11 +264,12 @@ export async function createAndNotifyTasks(deps: {
           const co = t.company ? `[${t.company}] ` : '';
           const pri = t.priority !== 'normal' ? ` _(${t.priority.toUpperCase()})_` : '';
           const r = rowById.get(t.slackItemId);
+          const timeStr = t.dueTime ? ` at ${t.dueTime}` : '';
           const brief = r?.description ? `\n    _${r.description}_` : '';
           const steps = r?.subtasks?.length
             ? `\n    Checklist: ${r.subtasks.map((s) => `• ${s.title}`).join('  ')}`
             : '';
-          return `• ${co}*${t.title}*${pri} — due ${t.dueDate}${brief}${steps}\n    _Done when:_ ${r?.doneWhen ?? ''}`;
+          return `• ${co}*${t.title}*${pri} — due ${t.dueDate}${timeStr}${brief}${steps}\n    _Done when:_ ${r?.doneWhen ?? ''}`;
         })
         .join('\n');
 
@@ -318,7 +327,7 @@ export async function assignDraftTasks(deps: {
   listRepo: SlackListRepo;
   draftId: string;
   rows: Array<
-    Pick<PlanRowInput, 'title' | 'ownerSlackId' | 'dueDate' | 'doneWhen' | 'company' | 'priority'> & {
+    Pick<PlanRowInput, 'title' | 'ownerSlackId' | 'dueDate' | 'dueTime' | 'doneWhen' | 'company' | 'priority'> & {
       description?: string | null;
       subtasks?: TaskSubtask[] | string[];
     }
@@ -350,6 +359,7 @@ export async function assignDraftTasks(deps: {
       title: r.title,
       ownerSlackId: r.ownerSlackId,
       dueDate: r.dueDate,
+      dueTime: normalizeDueTime(r.dueTime ?? proposal?.dueTime) ?? '18:00',
       doneWhen: r.doneWhen,
       company: normalizeCompanyName(r.company ?? proposal?.company ?? null),
       priority: normalizePriority(r.priority ?? proposal?.priority),

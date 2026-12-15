@@ -1,6 +1,6 @@
 import { z } from 'zod';
 import { normalizeCompanyName } from '../db/repositories/contacts.js';
-import { getLocalParts, isValidIsoDate } from '../engine/dates.js';
+import { getLocalParts, isValidIsoDate, normalizeDueTime } from '../engine/dates.js';
 import {
   COMPANIES,
   TASK_PRIORITIES,
@@ -21,7 +21,12 @@ export const DraftTasksSchema = z.object({
           .describe('Person name, handle, or email hint mentioned in prompt; empty if unspecified'),
         due_date: z
           .string()
-          .describe('Resolved ISO date YYYY-MM-DD in Asia/Dubai, or empty string if unclear'),
+          .describe('Resolved ISO date YYYY-MM-DD in Asia/Dubai (same-day today is valid when due today), or empty string if unclear'),
+        due_time: z
+          .string()
+          .optional()
+          .default('')
+          .describe('Optional deadline time in 24h HH:MM format in Asia/Dubai (e.g. "17:00" for 5pm). Use "18:00" if a date was given with no explicit clock time, or empty string if no date.'),
         company: z
           .string()
           .optional()
@@ -283,13 +288,14 @@ export async function draftTasksFromPrompt(input: {
   const systemInstruction = [
     'You are an executive operations chief-of-staff drafting structured, actionable tasks for a Slack + ClickUp-style tracker across three sister companies under one umbrella:',
     `Companies: ${COMPANIES.join(', ')}.`,
-    `Current date in ${tz}: ${todayLabel}. Note: workweek is Sunday-Thursday; Friday and Saturday are the weekend.`,
+    `Current date & time in ${tz}: ${todayLabel} ${String(local.hour).padStart(2, '0')}:${String(local.minute).padStart(2, '0')}.`,
     ...(input.actor?.displayName || input.actor?.email
       ? [
           `CURRENT REQUESTER: ${input.actor.displayName ?? input.actor.email}${input.actor.email ? ` (${input.actor.email})` : ''}. When the prompt says "me", "myself", or "I", set owner_hint to "${input.actor.displayName ?? input.actor.email}".`,
         ]
       : []),
-    'Resolve relative dates like "Thursday", "tomorrow", "next week", or "the 5th" into YYYY-MM-DD relative to today.',
+    'Resolve relative dates like "today", "Thursday", "tomorrow", "Friday", "next week", or "the 5th" into YYYY-MM-DD relative to today. Same-day deadlines ("today by 5pm", "in 3 hours") are valid with due_date = today and due_time = "HH:MM".',
+    'Extract exact clock times (e.g. "by 4pm" -> due_time="16:00", "by 2:30 PM" -> "14:30", "by EOD" -> "18:00"). If a date is specified with no time, default due_time to "18:00".',
     'Do NOT invent Slack user IDs; put the person name/hint as spoken in owner_hint (leave empty if unspecified).',
     'Never invent an owner or due date that was not mentioned or implied.',
     '',
@@ -340,12 +346,16 @@ export async function draftTasksFromPrompt(input: {
         ? normalizePriority(t.priority)
         : (input.defaultPriority ?? normalizePriority(t.priority));
 
+    const rawTime = normalizeDueTime(t.due_time);
+    const dueTime = rawTime ?? (dateRes.dueDate ? '18:00' : null);
+
     return {
       title: t.title.trim(),
       ownerHint: t.owner_hint.trim(),
       resolvedOwnerId: ownerRes.userId,
       ownerMatchNote: ownerRes.note,
       dueDate: dateRes.dueDate,
+      dueTime,
       dateNote: dateRes.note,
       doneWhen: t.done_when.trim(),
       company: company ?? null,

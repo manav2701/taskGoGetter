@@ -344,6 +344,7 @@ export async function renderTaskDetailHtml(input: {
         <label class="f">Team<select name="teamId"><option value="">No team</option>${teamOpts}</select></label>
         <label class="f">Owner<select name="ownerSlackId"><option value="">Unassigned</option>${ownerOpts}</select></label>
         <label class="f">Due date<input type="date" name="dueDate" value="${escapeHtml(task.dueDate ?? '')}"></label>
+        <label class="f">Due time<input type="time" name="dueTime" value="${escapeHtml(task.dueTime ?? '18:00')}"></label>
         <label class="f">Status<select name="status">${statusOpts}</select></label>
         <label class="f">Priority<select name="priority">${priOpts}</select></label>
       </div>
@@ -429,7 +430,9 @@ function renderTaskRow(
   const verdict = verdictMap.get(t.slackItemId);
   const step = Math.max(
     summary?.highestRungSent ?? 0,
-    t.dueDate ? computeTargetRung(t.dueDate, now, tz) : 0,
+    t.dueDate
+      ? computeTargetRung(t.dueDate, now, tz, { createdAt: t.createdAt, dueTime: t.dueTime })
+      : 0,
   );
   const subs = t.subtasks ?? [];
   const subDone = subs.filter((s) => s.done).length;
@@ -448,11 +451,13 @@ function renderTaskRow(
     </td>
     <td data-label="Owner"><span class="who">${avatar(owner?.displayName ?? '?', t.ownerSlackId ?? '', owner?.avatarUrl)}${escapeHtml(owner?.displayName ?? 'Unassigned')}</span></td>
     <td data-label="Due"><span class="tone-${due.tone}">${escapeHtml(due.text)}</span>${
-      t.dueDate ? `<div class="sub">${escapeHtml(longDate(t.dueDate))}</div>` : ''
+      t.dueDate
+        ? `<div class="sub">${escapeHtml(longDate(t.dueDate))}${t.dueTime ? ` at ${escapeHtml(t.dueTime)}` : ''}</div>`
+        : ''
     }</td>
     <td data-label="Status"><span class="pill ${statusPillClass(t.status)}">${escapeHtml(t.status)}</span></td>
     <td data-label="Reminders">${
-      step > 0 ? `Step ${step} of 4` : '<span class="muted">Not started</span>'
+      step > 0 ? `Step ${step} of ${t.dueTime ? 5 : 4}` : '<span class="muted">Scheduled (50% / 85%)</span>'
     }<div class="sub">${summary?.totalNudgesSent ?? 0} sent</div></td>
     <td data-label="Actions">
       <div class="inline-form" style="gap:6px">

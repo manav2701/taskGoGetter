@@ -57,7 +57,13 @@ import {
 import { deleteTeam, saveTeam, setDashboardManagersBulk } from '../db/repositories/teams.js';
 import { getLatestSweepRun, recordAppEvent } from '../db/repositories/telemetry.js';
 import { recordAiUsage } from '../db/repositories/usage.js';
-import { getLocalParts, isValidIsoDate, monthDateBounds, parseYearMonth } from '../engine/dates.js';
+import {
+  getLocalParts,
+  isValidIsoDate,
+  monthDateBounds,
+  normalizeDueTime,
+  parseYearMonth,
+} from '../engine/dates.js';
 import type { TaskSweeper } from '../engine/sweeper.js';
 import { handleMcpOAuthRoutes } from '../mcp/oauth.js';
 import { handleMcpHttp } from '../mcp/server.js';
@@ -880,6 +886,7 @@ export function createHttpHandler(deps: HttpHandlerDeps) {
               title: form.get(`title_${i}`) ?? '',
               ownerSlackId: form.get(`owner_${i}`) ?? '',
               dueDate: form.get(`due_${i}`) ?? '',
+              dueTime: normalizeDueTime(form.get(`dueTime_${i}`)) ?? '18:00',
               doneWhen: form.get(`done_${i}`) ?? '',
               company: normalizeCompanyName(form.get(`company_${i}`)),
               priority: (TASK_PRIORITIES as readonly string[]).includes(rawPri)
@@ -985,6 +992,7 @@ export function createHttpHandler(deps: HttpHandlerDeps) {
           const rawTitle = (form.get('title') ?? '').trim();
           const ownerSlackId = (form.get('ownerSlackId') ?? '').trim();
           const dueDate = (form.get('dueDate') ?? '').trim();
+          const dueTime = normalizeDueTime(form.get('dueTime')) ?? '18:00';
           const company = normalizeCompanyName(form.get('company'));
           const rawPri = form.get('priority') ?? 'normal';
           const priority: TaskPriority = (TASK_PRIORITIES as readonly string[]).includes(rawPri)
@@ -1040,6 +1048,7 @@ export function createHttpHandler(deps: HttpHandlerDeps) {
                 title,
                 ownerSlackId,
                 dueDate,
+                dueTime,
                 doneWhen,
                 company,
                 priority,
@@ -1070,6 +1079,11 @@ export function createHttpHandler(deps: HttpHandlerDeps) {
           const ownerSlackId = (form.get('ownerSlackId') ?? '').trim() || null;
           const dueRaw = (form.get('dueDate') ?? '').trim();
           const dueDate = dueRaw && isValidIsoDate(dueRaw) ? dueRaw : null;
+          const dueTimeRaw = form.get('dueTime');
+          const dueTime =
+            dueTimeRaw !== null
+              ? normalizeDueTime(dueTimeRaw) ?? (dueDate ? '18:00' : null)
+              : task.dueTime ?? null;
           const statusRaw = form.get('status') ?? task.status;
           const status: TaskStatus = (TASK_STATUSES as readonly string[]).includes(statusRaw)
             ? (statusRaw as TaskStatus)
@@ -1098,6 +1112,7 @@ export function createHttpHandler(deps: HttpHandlerDeps) {
             teamId,
             ownerSlackId,
             dueDate,
+            dueTime,
             status,
             priority,
             description,
