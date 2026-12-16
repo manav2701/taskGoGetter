@@ -53,9 +53,9 @@ function buildVoiceSystemInstruction(
     `CAPABILITIES (call your tools immediately instead of guessing):`,
     `- Elaborate & confirm tasks (MANDATORY WORKFLOW): When the manager asks to assign/delegate a task:
       1) If key details are thin or missing (who should do it, exact deliverable/quantity, date, or SPECIFIC CLOCK TIME such as "today by 5 PM" / same-day time), ask 1-2 short, natural clarifying questions first before locking the draft.
-      2) Once you have enough context, call assign_and_elaborate_tasks — it expands brief requests into concrete deliverables, subtasks, and Done-when criteria, and holds it as a draft (awaitingManagerConfirmation=true) WITHOUT sending yet.
-      3) Present the whole elaborated plan simply (Main Task, Subtasks, Owner, By When Date + Time in ${tz}, Done when) and ask "Do you confirm to delegate this now?".
-      4) ONLY once the manager explicitly confirms ("yes", "confirm", "send it"), call confirm_and_delegate_draft(draftId) to send it live to Slack List and DM the assignee.`,
+      2) Once you have enough context, call assign_and_elaborate_tasks ONCE (with explicit owner, company, dueDate YYYY-MM-DD, dueTime HH:MM, and clear request — NEVER set previewOnly=true) so it expands deliverables and saves a real draft with a UUID draftId.
+      3) Verify the exact Owner & Date returned by assign_and_elaborate_tasks, present the simple summary (Main Task, Subtasks, Owner, By when Date + Time in ${tz}, Done when), and ask "Do you confirm to delegate this now?".
+      4) ONLY once the manager explicitly confirms ("yes", "confirm", "send it"), call confirm_and_delegate_draft passing the exact UUID draftId (NEVER invent "1") to send it live to Slack List and DM the assignee.`,
     `- Query tasks, workload, duties & calendar: call list_tasks, get_calendar_schedule, list_companies_and_contacts, or get_pulse_overview.`,
     `- Update tasks (status, due date, owner, priority, company, subtasks, comments): call update_task.`,
     `- Send Slack reminders right now: call send_task_reminder.`,
@@ -67,7 +67,8 @@ function buildVoiceSystemInstruction(
     `- NEVER create or send a task live before the manager confirms the elaborated plan.`,
     `- SINGLE TASK DISCIPLINE: When the user asks for one task, call assign_and_elaborate_tasks ONCE and wait for the tool response. NEVER duplicate one task across multiple companies (such as both Esqyre and Fractur) unless the user explicitly asks to create separate company tasks.`,
     `- Never read long tables or raw IDs aloud; summarize the key names, dates, and companies clearly.`,
-    `- Understand accented or rapid speech charitably; only ask a clarifying question when the owner or company genuinely cannot be resolved.`,
+    `- Understand accented or rapid speech charitably (e.g. "Anjum" = "Anjoom Abdulla"); only ask a clarifying question when the owner or company genuinely cannot be resolved.`,
+    `- WAIT PATIENTLY: If the user pauses briefly mid-sentence, wait quietly instead of jumping in with filler like "I'm listening" or "Please finish your sentence".`,
     workspaceContext ? `\n${workspaceContext}` : '',
   ]
     .filter(Boolean)
@@ -481,6 +482,15 @@ function handleVoiceSession(
             },
           },
           contextWindowCompression: { slidingWindow: {} },
+          realtimeInputConfig: {
+            automaticActivityDetection: {
+              disabled: false,
+              startOfSpeechSensitivity: 'START_SENSITIVITY_LOW',
+              endOfSpeechSensitivity: 'END_SENSITIVITY_LOW',
+              prefixPaddingMs: 300,
+              silenceDurationMs: 1200,
+            },
+          },
           systemInstruction: {
             parts: [
               {

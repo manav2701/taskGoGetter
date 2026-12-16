@@ -1330,7 +1330,7 @@ export const CLIENT_JS = String.raw`
       socket.onopen = function () {
         if (mySeq !== sessionSeq) { try { socket.close(); } catch (e) {} return; }
         navigator.mediaDevices.getUserMedia({
-          audio: { channelCount: 1, echoCancellation: true, noiseSuppression: false, autoGainControl: true }
+          audio: { channelCount: 1, echoCancellation: true, noiseSuppression: true, autoGainControl: true }
         }).then(function (stream) {
           if (mySeq !== sessionSeq) {
             stream.getTracks().forEach(function (t) { t.stop(); });
@@ -1344,13 +1344,19 @@ export const CLIENT_JS = String.raw`
             workletNode = new AudioWorkletNode(capCtx, 'pulse-cap');
             var silentFrames = 0;
             var audioPaused = false;
-            var SILENCE_PEAK = 0.012;
-            var SILENCE_FRAME_LIMIT = 30;
+            var SILENCE_PEAK = 0.014;
+            var BARGE_IN_PEAK = 0.045;
+            var SILENCE_FRAME_LIMIT = 75;
             workletNode.port.onmessage = function (ev) {
               if (mySeq !== sessionSeq) return;
               var d = ev.data;
               var peak = d.peak || 0;
               if (meterEl) meterEl.style.width = Math.min(100, Math.round(peak * 220)) + '%';
+              // Suppress speaker-echo bleed while Mo is actively speaking out loud unless user clearly barges in
+              if (playing.length > 0 && peak < BARGE_IN_PEAK) {
+                pending = []; held = 0;
+                return;
+              }
               if (peak < SILENCE_PEAK) {
                 silentFrames += 1;
                 if (silentFrames > SILENCE_FRAME_LIMIT) {

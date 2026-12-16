@@ -10,7 +10,11 @@ import {
   listLeaveEntries,
   updateLeaveStatus,
 } from '../db/repositories/leave.js';
-import { getTaskDraft, saveTaskDraft } from '../db/repositories/drafts.js';
+import {
+  getLatestUnconsumedDraftByUser,
+  getTaskDraft,
+  saveTaskDraft,
+} from '../db/repositories/drafts.js';
 import { getActiveRoster, listPeopleWithLoad, setPersonOnLeaveUntil } from '../db/repositories/people.js';
 import { listPendingReviewQueue } from '../db/repositories/proofs.js';
 import {
@@ -776,23 +780,47 @@ export async function executePulseTool(
         (TASK_PRIORITIES as readonly string[]).includes(rawArgs.priority)
           ? (rawArgs.priority as TaskPriority)
           : undefined;
-      const fallbackOwnerRes =
-        typeof rawArgs.owner === 'string' && rawArgs.owner.trim()
-          ? await resolvePersonId(ctx, rawArgs.owner)
-          : { userId: null, displayName: null };
-      const fallbackDue =
-        typeof rawArgs.dueDate === 'string' && isValidIsoDate(rawArgs.dueDate)
-          ? rawArgs.dueDate
-          : addWorkdays(todayIso, 2, ctx.config.TZ);
-
+      const explicitOwnerRaw = typeof rawArgs.owner === 'string' ? rawArgs.owner.trim() : '';
+      const explicitOwnerRes = explicitOwnerRaw
+        ? await resolvePersonId(ctx, explicitOwnerRaw)
+        : { userId: null, displayName: null };
       const [roster, contacts] = await Promise.all([
         getActiveRoster(ctx.db),
         listContacts(ctx.db),
       ]);
+      if (explicitOwnerRaw && !explicitOwnerRes.userId) {
+        return {
+          prose: `Could not match owner "${explicitOwnerRaw}" to a Slack teammate (${explicitOwnerRes.error ?? 'unknown member'}). Available team: ${roster
+            .slice(0, 14)
+            .map((p) => p.displayName)
+            .join(', ')}. Please clarify who should own this task.`,
+          data: { needsClarification: true, unresolvedOwnerHint: explicitOwnerRaw },
+        };
+      }
+
+      const explicitDueDate =
+        typeof rawArgs.dueDate === 'string' && isValidIsoDate(rawArgs.dueDate)
+          ? rawArgs.dueDate
+          : null;
+      const fallbackDue = explicitDueDate ?? addWorkdays(todayIso, 2, ctx.config.TZ);
+      const argDueTime = normalizeDueTime(
+        typeof rawArgs.dueTime === 'string' ? rawArgs.dueTime : undefined,
+      );
+
+      const explicitContext: string[] = [];
+      if (explicitOwnerRes.displayName) {
+        explicitContext.push(`Assigned owner MUST be: ${explicitOwnerRes.displayName}`);
+      }
+      if (defaultCompany) explicitContext.push(`Company: ${defaultCompany}`);
+      if (explicitDueDate) explicitContext.push(`Due date MUST be: ${explicitDueDate}`);
+      if (argDueTime) explicitContext.push(`Due time: ${argDueTime} Asia/Dubai`);
+      const promptForDraft = explicitContext.length
+        ? `${request}\n\n[${explicitContext.join(' | ')}]`
+        : request;
 
       const drafted = await draftTasksFromPrompt({
         ai: ctx.ai,
-        promptText: request,
+        promptText: promptForDraft,
         roster,
         contacts,
         defaultCompany,
@@ -815,15 +843,19 @@ export async function executePulseTool(
         createdBy: actorId,
       }).catch(() => undefined);
 
-      const argDueTime = normalizeDueTime(
-        typeof rawArgs.dueTime === 'string' ? rawArgs.dueTime : undefined,
-      );
+      const singleTask = drafted.proposals.length === 1;
       const enriched = drafted.proposals.map((p) => ({
         ...p,
-        resolvedOwnerId: p.resolvedOwnerId ?? fallbackOwnerRes.userId ?? null,
-        dueDate: p.dueDate ?? fallbackDue,
+        resolvedOwnerId:
+          singleTask && explicitOwnerRes.userId
+            ? explicitOwnerRes.userId
+            : (p.resolvedOwnerId ?? explicitOwnerRes.userId ?? null),
+        dueDate:
+          singleTask && explicitDueDate
+            ? explicitDueDate
+            : (p.dueDate ?? fallbackDue),
         dueTime: argDueTime ?? normalizeDueTime(p.dueTime) ?? '18:00',
-        company: p.company ?? defaultCompany ?? null,
+        company: (singleTask && defaultCompany) ? defaultCompany : (p.company ?? defaultCompany ?? null),
       }));
 
       const nameMap = new Map(roster.map((p) => [p.slackUserId, p.displayName]));
@@ -842,7 +874,7 @@ export async function executePulseTool(
           })
           .join('\n');
 
-      if (rawArgs.previewOnly) {
+      if (!ctx.requireConfirmation && rawArgs.previewOnly) {
         return {
           prose: `Drafted ${enriched.length} elaborated task${enriched.length === 1 ? '' : 's'} for review:\n${formatPlanSummary(enriched)}`,
           data: { previewOnly: true, proposals: enriched },
@@ -962,12 +994,19 @@ export async function executePulseTool(
     }
 
     case 'confirm_and_delegate_draft': {
-      const draftId = typeof rawArgs.draftId === 'string' ? rawArgs.draftId.trim() : '';
-      if (!draftId) throw new Error('draftId is required.');
-      const draft = await getTaskDraft(ctx.db, draftId);
-      if (!draft || draft.consumedAt) {
-        throw new Error(`Draft ${draftId} was already delegated or does not exist.`);
+      const rawDraftId = typeof rawArgs.draftId === 'string' ? rawArgs.draftId.trim() : '';
+      const isUuid =
+        /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(rawDraftId);
+      let draft = isUuid ? await getTaskDraft(ctx.db, rawDraftId) : null;
+      if (!draft) {
+        draft = await getLatestUnconsumedDraftByUser(ctx.db, actorId);
       }
+      if (!draft || draft.consumedAt) {
+        throw new Error(
+          `Draft ${rawDraftId || '(none)'} was already delegated or does not exist. Draft the task first with assign_and_elaborate_tasks.`,
+        );
+      }
+      const draftId = draft.id;
       const resolvedRows = (draft.tasks ?? []).filter((t) => Boolean(t.resolvedOwnerId && t.dueDate));
       if (resolvedRows.length === 0) {
         throw new Error(`Draft ${draftId} has missing owner or due date; clarify details first.`);

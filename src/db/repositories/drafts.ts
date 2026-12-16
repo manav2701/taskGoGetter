@@ -124,3 +124,49 @@ export async function discardTaskDraft(db: SqlExecutor, id: string): Promise<boo
   const res = await db.query(`DELETE FROM task_drafts WHERE id = $1 AND consumed_at IS NULL`, [id]);
   return (res.rowCount ?? 0) > 0;
 }
+
+/** Looks up the most recent unconsumed draft created by a user within maxAgeMinutes. */
+export async function getLatestUnconsumedDraftByUser(
+  db: SqlExecutor,
+  createdBy: string,
+  maxAgeMinutes = 30,
+): Promise<{
+  id: string;
+  createdBy: string;
+  listId: string;
+  prompt: string;
+  tasks: DraftTaskProposal[];
+  consumedAt: Date | null;
+} | null> {
+  const res = await db.query<{
+    id: string;
+    created_by: string;
+    list_id: string;
+    prompt: string;
+    tasks_json: DraftTaskProposal[] | string;
+    consumed_at: Date | string | null;
+  }>(
+    `SELECT id, created_by, list_id, prompt, tasks_json, consumed_at
+     FROM task_drafts
+     WHERE created_by = $1
+       AND consumed_at IS NULL
+       AND created_at >= NOW() - ($2 * INTERVAL '1 minute')
+     ORDER BY created_at DESC
+     LIMIT 1`,
+    [createdBy, maxAgeMinutes],
+  );
+  const row = res.rows[0];
+  if (!row) return null;
+  const tasks =
+    typeof row.tasks_json === 'string'
+      ? (JSON.parse(row.tasks_json) as DraftTaskProposal[])
+      : row.tasks_json;
+  return {
+    id: row.id,
+    createdBy: row.created_by,
+    listId: row.list_id,
+    prompt: row.prompt,
+    tasks,
+    consumedAt: row.consumed_at ? new Date(row.consumed_at) : null,
+  };
+}

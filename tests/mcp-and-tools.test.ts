@@ -4,6 +4,7 @@ import type { IncomingMessage, ServerResponse } from 'node:http';
 import { afterEach, describe, expect, it } from 'vitest';
 import type { PGlite } from '@electric-sql/pglite';
 import { runPulseAssistantTurn } from '../src/ai/assistant-chat.js';
+import { resolveOwnerFromRoster } from '../src/ai/draft-tasks.js';
 import { bulkImportContacts, listContacts } from '../src/db/repositories/contacts.js';
 import { createMcpToken, revokeMcpToken } from '../src/db/repositories/oauth.js';
 import { upsertPeople } from '../src/db/repositories/people.js';
@@ -434,5 +435,86 @@ Maya Patel, maya@esqyre.com, Producer, Esqyre`,
     expect((second.data.deduplicated as unknown[]).length).toBe(1);
     expect(second.prose).toContain('Skipped duplicate');
     expect(createdCount).toBe(1);
+  });
+
+  it('honors explicit tool owner/dueDate over LLM guesses, matches Anjum->Anjoom, and resolves draftId fallback', async () => {
+    const setup = await createTestDb();
+    pg = setup.pg;
+    const db = setup.db;
+    const config = createTestConfig({ DRY_RUN: true });
+
+    await upsertPeople(db, [
+      { slackUserId: 'U_MANAV', displayName: 'Manav Mehta', email: 'manav@fractur.co', companies: ['Fractur'] },
+      { slackUserId: 'U_ANJOOM', displayName: 'Anjoom Abdulla', realName: 'Anjoom', email: 'anjoom@esqyre.com', companies: ['Esqyre'] },
+      { slackUserId: 'U_CLARE', displayName: 'Clare', email: 'clare@esqyre.com', companies: ['Esqyre'] },
+    ]);
+
+    const roster = [
+      { slackUserId: 'U_MANAV', displayName: 'Manav Mehta', realName: 'Manav Mehta', email: 'manav@fractur.co', tz: 'Asia/Dubai', active: true, onLeaveUntil: null, updatedAt: new Date(), companies: ['Fractur'] },
+      { slackUserId: 'U_ANJOOM', displayName: 'Anjoom Abdulla', realName: 'Anjoom', email: 'anjoom@esqyre.com', tz: 'Asia/Dubai', active: true, onLeaveUntil: null, updatedAt: new Date(), companies: ['Esqyre'] },
+      { slackUserId: 'U_CLARE', displayName: 'Clare', realName: 'Clare', email: 'clare@esqyre.com', tz: 'Asia/Dubai', active: true, onLeaveUntil: null, updatedAt: new Date(), companies: ['Esqyre'] },
+    ];
+    expect(resolveOwnerFromRoster('Anjum', roster).userId).toBe('U_ANJOOM');
+    expect(resolveOwnerFromRoster('Claire', roster).userId).toBe('U_CLARE');
+
+    // Simulate the exact bug where sub-LLM guessed Clare + wrong date despite explicit owner="Anjoom Abdulla" & dueDate="2026-12-22"
+    const { ai } = createFakeAiRouter({
+      respond: () => ({
+        data: {
+          tasks: [
+            {
+              title: 'Set up company leave tracker system',
+              owner_hint: 'Clare',
+              due_date: '2026-12-28',
+              due_time: '18:00',
+              company: 'Fractur',
+              priority: 'normal',
+              done_when: 'Leave tracker operational',
+              description: 'Configure HR leave workflows',
+              subtasks: ['Import roster'],
+              was_elaborated: true,
+              confidence: 0.9,
+            },
+          ],
+        },
+      }),
+    });
+
+    const slack = new PulseSlackClient({} as never, { dryRun: true, staggerMs: 0, db });
+    let createdCount = 0;
+    const listRepo = {
+      listItems: async () => [],
+      createTaskRow: async () => `Rec_ANJOOM_${++createdCount}`,
+      updateTaskCells: async () => undefined,
+    } as unknown as SlackListRepo;
+
+    const draft = await executePulseTool(
+      { config, db, slack, listRepo, ai, actorSlackId: 'U_MANAV', actorName: 'Manav Mehta', requireConfirmation: true },
+      'assign_and_elaborate_tasks',
+      {
+        request: 'Complete the leave tracker setup with the applicable leave policy',
+        owner: 'Anjum',
+        company: 'Esqyre',
+        dueDate: '2026-12-22',
+        dueTime: '17:00',
+        previewOnly: true, // Gemini Live mistakenly set previewOnly: true before confirmation
+      },
+    );
+    expect(draft.data.awaitingManagerConfirmation).toBe(true);
+    expect(draft.prose).toContain('Anjoom Abdulla (Esqyre)');
+    expect(draft.prose).toContain('2026-12-22 at 17:00');
+    expect(createdCount).toBe(0);
+
+    // Even if Gemini Live hallucinates draftId="1", confirm_and_delegate_draft resolves the user's unconsumed draft
+    const confirm = await executePulseTool(
+      { config, db, slack, listRepo, ai, actorSlackId: 'U_MANAV', actorName: 'Manav Mehta', requireConfirmation: true },
+      'confirm_and_delegate_draft',
+      { draftId: '1' },
+    );
+    expect(confirm.prose).toContain('Anjoom Abdulla');
+    const saved = await getTaskById(db, 'Rec_ANJOOM_1');
+    expect(saved?.ownerSlackId).toBe('U_ANJOOM');
+    expect(saved?.dueDate).toBe('2026-12-22');
+    expect(saved?.company).toBe('Esqyre');
   });
 });

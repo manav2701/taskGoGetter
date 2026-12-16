@@ -69,6 +69,36 @@ function normalizeToken(s: string): string {
   return s.trim().toLowerCase().replace(/^@/, '').replace(/\s+/g, ' ');
 }
 
+function phoneticFold(s: string): string {
+  return normalizeToken(s)
+    .replace(/ph/g, 'f')
+    .replace(/oo/g, 'u')
+    .replace(/ee/g, 'i')
+    .replace(/aa/g, 'a')
+    .replace(/(.)\1+/g, '$1');
+}
+
+function editDistance(a: string, b: string): number {
+  if (a === b) return 0;
+  const m = a.length;
+  const n = b.length;
+  if (m === 0) return n;
+  if (n === 0) return m;
+  const dp = new Array<number>(n + 1);
+  for (let j = 0; j <= n; j += 1) dp[j] = j;
+  for (let i = 1; i <= m; i += 1) {
+    let prev = dp[0]!;
+    dp[0] = i;
+    for (let j = 1; j <= n; j += 1) {
+      const tmp = dp[j]!;
+      const cost = a[i - 1] === b[j - 1] ? 0 : 1;
+      dp[j] = Math.min(dp[j]! + 1, dp[j - 1]! + 1, prev + cost);
+      prev = tmp;
+    }
+  }
+  return dp[n]!;
+}
+
 export function resolveOwnerFromRoster(
   ownerHint: string,
   roster: PersonRecord[],
@@ -174,7 +204,55 @@ export function resolveOwnerFromRoster(
     };
   }
 
-  // 3. Fallback: check contacts directory for a contact linked to a Slack user
+  // 3. Phonetic match on full name, word tokens, or email local-part (handles "Anjum" -> "Anjoom")
+  const foldedHint = phoneticFold(normHint);
+  if (foldedHint.length >= 3) {
+    const phoneticMatches = activeRoster.filter((p) => {
+      const fields = [p.displayName, p.realName ?? '', p.handle ?? '', (p.email ?? '').split('@')[0] ?? ''];
+      return fields.some((f) => {
+        const folded = phoneticFold(f);
+        if (!folded) return false;
+        return folded === foldedHint || folded.split(' ').includes(foldedHint);
+      });
+    });
+    if (phoneticMatches.length === 1) {
+      const p = phoneticMatches[0]!;
+      return { userId: p.slackUserId, note: null, inferredCompanies: p.companies ?? [] };
+    }
+  }
+
+  // 4. Tight typo/STT edit-distance match on tokens of length >= 4 (only when unique best score)
+  if (normHint.length >= 4 && !normHint.includes(' ')) {
+    const maxDist = normHint.length >= 6 ? 2 : 1;
+    let bestDist = Infinity;
+    let bestPeople: PersonRecord[] = [];
+    for (const p of activeRoster) {
+      const tokens = [
+        ...normalizeToken(p.displayName).split(' '),
+        ...normalizeToken(p.realName ?? '').split(' '),
+        normalizeToken((p.email ?? '').split('@')[0] ?? ''),
+      ].filter((t) => t.length >= 3);
+      let personMin = Infinity;
+      for (const tok of tokens) {
+        const d = Math.min(editDistance(normHint, tok), editDistance(foldedHint, phoneticFold(tok)));
+        if (d < personMin) personMin = d;
+      }
+      if (personMin <= maxDist) {
+        if (personMin < bestDist) {
+          bestDist = personMin;
+          bestPeople = [p];
+        } else if (personMin === bestDist) {
+          bestPeople.push(p);
+        }
+      }
+    }
+    if (bestPeople.length === 1) {
+      const p = bestPeople[0]!;
+      return { userId: p.slackUserId, note: null, inferredCompanies: p.companies ?? [] };
+    }
+  }
+
+  // 5. Fallback: check contacts directory for a contact linked to a Slack user
   const contactMatches = contacts.filter((c) => {
     if (!c.active || !c.slackUserId) return false;
     const cn = normalizeToken(c.name);
