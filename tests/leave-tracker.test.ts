@@ -204,7 +204,7 @@ describe('Leave Tracker product: Calendar, List, Monthly PDF Export & Reminder P
     expect(listRes.status).toBe(200);
     expect(listRes.body).toContain('Working remotely from London');
 
-    // 5. Export monthly PDF -> valid PDF 1.4 containing names & leave breakdown
+    // 5. Export monthly PDF -> valid ESQYRE-branded PDF 1.4 containing names, charts, KPIs, and clean pagination
     const pdfRes = await invokeHttp(handler, {
       method: 'GET',
       url: '/app/leave/export.pdf?month=2026-12',
@@ -214,6 +214,12 @@ describe('Leave Tracker product: Calendar, List, Monthly PDF Export & Reminder P
     expect(pdfRes.headers['content-type']).toBe('application/pdf');
     expect(pdfRes.rawBody.subarray(0, 8).toString('latin1')).toBe('%PDF-1.4');
     expect(pdfRes.body).toContain('%%EOF');
+    expect(pdfRes.body).toContain('ESQYRE');
+    expect(pdfRes.body).toContain('EXECUTIVE SUMMARY');
+    expect(pdfRes.body).toContain('LEAVE DAYS BY COMPANY');
+    expect(pdfRes.body).toContain('LEAVE DAYS BY CATEGORY');
+    expect(pdfRes.body).toContain('PAGE 1 OF');
+    expect(pdfRes.body).not.toMatch(/[\u2013\u2014]/);
     expect(pdfRes.body).toContain('Sarah Ali');
     expect(pdfRes.body).toContain('Manav Mehta');
 
