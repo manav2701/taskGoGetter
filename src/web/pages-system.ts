@@ -11,6 +11,7 @@ import {
   listRecentAppEvents,
 } from '../db/repositories/telemetry.js';
 import { getMonthlyGeminiUsage, listAuditVerdicts } from '../db/repositories/verdicts.js';
+import { checkAiBudget } from '../db/repositories/usage.js';
 import { getDayStartUtc, getMonthStartUtc } from '../engine/dates.js';
 import { getSlackRosterSyncStatus } from '../slack/roster.js';
 import { buildAssigneeAiWorkPrompt } from '../ai/assignee-prompt.js';
@@ -580,12 +581,22 @@ export async function renderAi(ctx: PageCtx): Promise<PageResult> {
 
   const settings = await ai.settings(true);
   const showAll = query.get('all') === '1';
-  const [{ models, catalogError }, resolvedText, resolvedVision, resolvedAudio] = await Promise.all([
+  const [{ models, catalogError }, resolvedText, resolvedVision, resolvedAudio, budgetStatus] = await Promise.all([
     ai.availableModels({ costEfficientOnly: !showAll }),
     ai.resolveModel(settings, 'text').catch((e: unknown) => `unresolved (${e instanceof Error ? e.message : String(e)})`),
     ai.resolveModel(settings, 'vision').catch((e: unknown) => `unresolved (${e instanceof Error ? e.message : String(e)})`),
     ai.resolveModel(settings, 'audio').catch((e: unknown) => `unresolved (${e instanceof Error ? e.message : String(e)})`),
+    checkAiBudget(ctx.db, config, settings, ctx.now),
   ]);
+  const { guardrails, spend } = budgetStatus;
+  const dailyPct =
+    guardrails.dailyBudgetUsd > 0
+      ? Math.min(100, Math.round((spend.todayUsd / guardrails.dailyBudgetUsd) * 100))
+      : 0;
+  const monthlyPct =
+    guardrails.monthlyBudgetUsd > 0
+      ? Math.min(100, Math.round((spend.monthUsd / guardrails.monthlyBudgetUsd) * 100))
+      : 0;
 
   const byProvider = (p: 'gemini' | 'openrouter'): ModelOption[] => models.filter((m) => m.provider === p);
 
@@ -628,18 +639,68 @@ export async function renderAi(ctx: PageCtx): Promise<PageResult> {
 
   return {
     title: 'AI models',
-    subtitle: 'Configure models for task elaboration, proof verification, and two-way Gemini Live voice',
+    subtitle: 'Configure models, spend caps, and live voice harnesses',
     body: `
     <section class="card card-yellow">
       <div class="card-head">
         <h2>Two-Way Live Voice Agent</h2>
         <span class="pill ${config.GEMINI_API_KEY ? 'pill-green' : 'pill-amber'}">${config.GEMINI_API_KEY ? 'Ready' : 'Needs GEMINI_API_KEY'}</span>
       </div>
-      <p class="small" style="margin:0">Live voice uses <code>${escapeHtml(config.GEMINI_LIVE_MODEL)}</code> with prebuilt voice <code>${escapeHtml(config.GEMINI_VOICE)}</code> over WebSocket <code>/v1/voice</code>.</p>
+      <p class="small" style="margin:0">Live voice uses <code>${escapeHtml(config.GEMINI_LIVE_MODEL)}</code> with prebuilt voice <code>${escapeHtml(config.GEMINI_VOICE)}</code> over WebSocket <code>/v1/voice</code>. Harnesses: auto-disconnects after <strong>${guardrails.voiceIdleSeconds}s</strong> of silence (15s warning first), caps sessions at <strong>${guardrails.voiceMaxMinutes} min</strong> and <strong>${guardrails.voiceMaxToolsPerSession} tool calls</strong>, and pauses audio streaming during silence.</p>
     </section>
     <section class="card">
       <div class="card-head">
-        <h2>Provider and models</h2>
+        <div>
+          <h2>AI Budget &amp; Voice Harnesses</h2>
+          <span class="muted small">Hard caps stop Voice (Mo), Chat, Task Drafting, and Proof Verification before exceeding your limit.</span>
+        </div>
+        <div class="group" style="display:flex;align-items:center;gap:8px">
+          <span class="pill ${guardrails.paused ? 'pill-red' : budgetStatus.allowed ? 'pill-green' : 'pill-amber'}">${
+            guardrails.paused
+              ? 'AI PAUSED'
+              : budgetStatus.allowed
+                ? 'GUARDRAILS ACTIVE'
+                : 'BUDGET CAP REACHED'
+          }</span>
+          <form method="post" action="${basePath}/ai/settings" style="margin:0">
+            <input type="hidden" name="togglePause" value="${guardrails.paused ? '0' : '1'}">
+            <button type="submit" class="btn ${guardrails.paused ? '' : 'danger'} small">${
+              guardrails.paused ? 'Resume All AI' : 'Emergency Pause AI'
+            }</button>
+          </form>
+        </div>
+      </div>
+      ${
+        !budgetStatus.allowed && budgetStatus.reason
+          ? `<div class="notice warn" role="status" style="margin-bottom:14px">${icon('alert')}<span>${escapeHtml(budgetStatus.reason)}</span></div>`
+          : ''
+      }
+      <div class="stats" style="margin-bottom:12px">
+        <div class="stat${guardrails.dailyBudgetUsd > 0 && spend.todayUsd >= guardrails.dailyBudgetUsd ? ' alert' : ''}">
+          <span class="label">Today&apos;s AI spend</span>
+          <span class="value">$${spend.todayUsd.toFixed(4)}</span>
+          <span class="sub">${guardrails.dailyBudgetUsd > 0 ? `${dailyPct}% of $${guardrails.dailyBudgetUsd.toFixed(2)} daily cap` : 'Unlimited daily cap'}</span>
+        </div>
+        <div class="stat${guardrails.monthlyBudgetUsd > 0 && spend.monthUsd >= guardrails.monthlyBudgetUsd ? ' alert' : ''}">
+          <span class="label">This month&apos;s AI spend</span>
+          <span class="value">$${spend.monthUsd.toFixed(4)}</span>
+          <span class="sub">${guardrails.monthlyBudgetUsd > 0 ? `${monthlyPct}% of $${guardrails.monthlyBudgetUsd.toFixed(2)} monthly cap` : 'Unlimited monthly cap'}</span>
+        </div>
+        <div class="stat">
+          <span class="label">Voice (Mo) this month</span>
+          <span class="value">$${spend.byKindMonth.voiceUsd.toFixed(4)}</span>
+          <span class="sub">${guardrails.voiceIdleSeconds}s idle stop &middot; ${guardrails.voiceMaxMinutes}m max call</span>
+        </div>
+        <div class="stat">
+          <span class="label">Drafts + Chat + Proofs</span>
+          <span class="value">$${(spend.byKindMonth.draftUsd + spend.byKindMonth.chatUsd + spend.byKindMonth.verifyUsd + spend.byKindMonth.transcribeUsd).toFixed(4)}</span>
+          <span class="sub">Draft $${spend.byKindMonth.draftUsd.toFixed(3)} &middot; Chat $${spend.byKindMonth.chatUsd.toFixed(3)} &middot; Proof $${spend.byKindMonth.verifyUsd.toFixed(3)}</span>
+        </div>
+      </div>
+    </section>
+    <section class="card">
+      <div class="card-head">
+        <h2>Provider, models &amp; limits</h2>
         <span class="pill ${settings.isDefault ? 'pill-gray' : 'pill-blue'}">${settings.isDefault ? 'Using env defaults' : 'Set from dashboard'}</span>
       </div>
       ${catalogError ? `<div class="notice warn" role="status">${icon('alert')}<span>OpenRouter catalog unavailable (${escapeHtml(catalogError)}). Gemini options still work.</span></div>` : ''}
@@ -667,6 +728,26 @@ export async function renderAi(ctx: PageCtx): Promise<PageResult> {
         </label>
         <label class="f">Longest answer, in tokens
           <input type="number" name="maxOutputTokens" min="50" max="8192" value="${settings.maxOutputTokens}">
+        </label>
+        <label class="f">Daily AI budget cap (USD)
+          <input type="number" name="dailyBudgetUsd" min="0" max="10000" step="0.25" value="${guardrails.dailyBudgetUsd}">
+          <span class="hint">Recommended: $2.00/day (0 = unlimited)</span>
+        </label>
+        <label class="f">Monthly AI budget cap (USD)
+          <input type="number" name="monthlyBudgetUsd" min="0" max="100000" step="1" value="${guardrails.monthlyBudgetUsd}">
+          <span class="hint">Recommended: $25.00/month (0 = unlimited)</span>
+        </label>
+        <label class="f">Voice silence auto-stop (seconds)
+          <input type="number" name="voiceIdleSeconds" min="15" max="3600" step="15" value="${guardrails.voiceIdleSeconds}">
+          <span class="hint">Warns 15s early and closes if user leaves Mo open</span>
+        </label>
+        <label class="f">Voice max session length (minutes)
+          <input type="number" name="voiceMaxMinutes" min="1" max="120" step="1" value="${guardrails.voiceMaxMinutes}">
+          <span class="hint">Hard cap per live audio connection</span>
+        </label>
+        <label class="f" style="display:flex;flex-direction:row;align-items:center;gap:8px;padding-top:20px">
+          <input type="checkbox" name="aiPaused" value="1"${guardrails.paused ? ' checked' : ''} style="width:auto">
+          <span>Pause all AI agents immediately</span>
         </label>
         <div class="inline-form">
           <button class="btn" type="submit">Save</button>

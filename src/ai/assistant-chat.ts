@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { AiBudgetExceededError, recordAiUsage } from '../db/repositories/usage.js';
 import { getLocalParts } from '../engine/dates.js';
 import { executePulseTool, PULSE_TOOLS, type PulseToolContext } from '../tools/pulse-tools.js';
 import { buildWorkspaceKnowledgePrompt } from './workspace-context.js';
@@ -73,69 +74,102 @@ export async function runPulseAssistantTurn(input: {
 
   const toolsUsed: Array<{ name: string; ok: boolean; summary: string }> = [];
   const observations: string[] = [];
+  let totalIn = 0;
+  let totalOut = 0;
+  let totalCostUsd = 0;
+  let usedModel = ctx.config.GEMINI_MODEL_CHEAP;
 
-  for (let step = 0; step < 6; step += 1) {
-    const prompt =
-      observations.length === 0
-        ? `User message: ${message}`
-        : `User message: ${message}\n\nTool results so far:\n${observations.join('\n\n')}\n\nEither call another tool if needed or set mode="reply" with the final answer.`;
+  try {
+    for (let step = 0; step < 6; step += 1) {
+      const prompt =
+        observations.length === 0
+          ? `User message: ${message}`
+          : `User message: ${message}\n\nTool results so far:\n${observations.join('\n\n')}\n\nEither call another tool if needed or set mode="reply" with the final answer.`;
 
-    const turn = await ctx.ai.run('text', {
-      schemaName: 'pulse_assistant_turn',
-      schema: AssistantTurnSchema,
-      systemInstruction,
-      prompt,
-      maxOutputTokens: 2500,
-      temperature: 0.15,
+      const turn = await ctx.ai.run('text', {
+        schemaName: 'pulse_assistant_turn',
+        schema: AssistantTurnSchema,
+        systemInstruction,
+        prompt,
+        maxOutputTokens: 2500,
+        temperature: 0.15,
+      });
+      totalIn += turn.tokensIn;
+      totalOut += turn.tokensOut;
+      totalCostUsd += turn.estimatedCostUsd;
+      usedModel = turn.model;
+
+      if (turn.data.mode === 'reply' || !turn.data.tool_name) {
+        return {
+          reply: turn.data.reply.trim() || 'Done.',
+          toolsUsed,
+        };
+      }
+
+      let parsedArgs: Record<string, unknown> = {};
+      try {
+        const raw = JSON.parse(turn.data.tool_args_json || '{}');
+        if (raw && typeof raw === 'object' && !Array.isArray(raw)) {
+          parsedArgs = raw as Record<string, unknown>;
+        }
+      } catch {
+        parsedArgs = {};
+      }
+
+      try {
+        const result = await executePulseTool(
+          { ...ctx, requireConfirmation: ctx.requireConfirmation ?? true },
+          turn.data.tool_name,
+          parsedArgs,
+        );
+        toolsUsed.push({ name: turn.data.tool_name, ok: true, summary: result.prose });
+        observations.push(
+          `Tool ${turn.data.tool_name} succeeded:\nSummary: ${result.prose}\nData: ${JSON.stringify(
+            result.data,
+          ).slice(0, 20_000)}`,
+        );
+      } catch (error) {
+        const errMsg = error instanceof Error ? error.message : String(error);
+        toolsUsed.push({ name: turn.data.tool_name, ok: false, summary: errMsg });
+        observations.push(`Tool ${turn.data.tool_name} failed: ${errMsg}`);
+      }
+    }
+
+    const finalTurn = await ctx.ai.run('text', {
+      schemaName: 'pulse_assistant_final',
+      schema: FinalReplySchema,
+      systemInstruction: `Summarize concisely for ${channelLabel} based strictly on the tool results.\n\n${workspaceContext}`,
+      prompt: `User message: ${message}\n\nTool results:\n${observations.join('\n\n')}`,
+      maxOutputTokens: 2000,
+      temperature: 0.1,
     });
+    totalIn += finalTurn.tokensIn;
+    totalOut += finalTurn.tokensOut;
+    totalCostUsd += finalTurn.estimatedCostUsd;
+    usedModel = finalTurn.model;
 
-    if (turn.data.mode === 'reply' || !turn.data.tool_name) {
+    return {
+      reply: finalTurn.data.reply.trim(),
+      toolsUsed,
+    };
+  } catch (error) {
+    if (error instanceof AiBudgetExceededError) {
       return {
-        reply: turn.data.reply.trim() || 'Done.',
+        reply: error.message,
         toolsUsed,
       };
     }
-
-    let parsedArgs: Record<string, unknown> = {};
-    try {
-      const raw = JSON.parse(turn.data.tool_args_json || '{}');
-      if (raw && typeof raw === 'object' && !Array.isArray(raw)) {
-        parsedArgs = raw as Record<string, unknown>;
-      }
-    } catch {
-      parsedArgs = {};
-    }
-
-    try {
-      const result = await executePulseTool(
-        { ...ctx, requireConfirmation: ctx.requireConfirmation ?? true },
-        turn.data.tool_name,
-        parsedArgs,
-      );
-      toolsUsed.push({ name: turn.data.tool_name, ok: true, summary: result.prose });
-      observations.push(
-        `Tool ${turn.data.tool_name} succeeded:\nSummary: ${result.prose}\nData: ${JSON.stringify(
-          result.data,
-        ).slice(0, 20_000)}`,
-      );
-    } catch (error) {
-      const errMsg = error instanceof Error ? error.message : String(error);
-      toolsUsed.push({ name: turn.data.tool_name, ok: false, summary: errMsg });
-      observations.push(`Tool ${turn.data.tool_name} failed: ${errMsg}`);
+    throw error;
+  } finally {
+    if (totalIn > 0 || totalOut > 0 || totalCostUsd > 0) {
+      await recordAiUsage(ctx.db, {
+        kind: 'chat',
+        model: usedModel,
+        tokensIn: totalIn,
+        tokensOut: totalOut,
+        costUsd: totalCostUsd,
+        createdBy: ctx.actorSlackId ?? ctx.actorEmail ?? null,
+      }).catch(() => undefined);
     }
   }
-
-  const finalTurn = await ctx.ai.run('text', {
-    schemaName: 'pulse_assistant_final',
-    schema: FinalReplySchema,
-    systemInstruction: `Summarize concisely for ${channelLabel} based strictly on the tool results.\n\n${workspaceContext}`,
-    prompt: `User message: ${message}\n\nTool results:\n${observations.join('\n\n')}`,
-    maxOutputTokens: 2000,
-    temperature: 0.1,
-  });
-
-  return {
-    reply: finalTurn.data.reply.trim(),
-    toolsUsed,
-  };
 }

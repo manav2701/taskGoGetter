@@ -6,6 +6,7 @@ import {
   type AiSettings,
   type AiSettingsRecord,
 } from '../db/repositories/settings.js';
+import { assertAiWithinBudget } from '../db/repositories/usage.js';
 import { GeminiClient, geminiModelOptions } from './gemini.js';
 import { OpenRouterCatalog, OpenRouterClient } from './openrouter.js';
 import {
@@ -159,6 +160,7 @@ export class AiRouter {
     },
   ): Promise<AiResult<T>> {
     const settings = await this.settings();
+    await assertAiWithinBudget(this.deps.db, this.deps.config, settings);
     const client = this.clientFor(settings.provider);
     const model = await this.resolveModel(settings, capability);
 

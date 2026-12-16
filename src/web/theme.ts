@@ -1305,6 +1305,11 @@ export const CLIENT_JS = String.raw`
           if (connState === 'live' && playing.length === 0) {
             setMood('listening', 'Listening — speak naturally');
           }
+        } else if (v.type === 'notice') {
+          addLine('tool', v.message || 'Voice notice');
+        } else if (v.type === 'timeout') {
+          addLine('err', v.message || 'Voice session timed out to protect AI budget.');
+          teardown('idle', v.message || 'Session timed out — click Start Live Voice to resume');
         } else if (v.type === 'error') {
           addLine('err', v.message || 'Live voice failed.');
           teardown('error', 'Voice error — try again');
@@ -1337,10 +1342,29 @@ export const CLIENT_JS = String.raw`
             if (mySeq !== sessionSeq) return;
             var src = capCtx.createMediaStreamSource(stream);
             workletNode = new AudioWorkletNode(capCtx, 'pulse-cap');
+            var silentFrames = 0;
+            var audioPaused = false;
+            var SILENCE_PEAK = 0.012;
+            var SILENCE_FRAME_LIMIT = 30;
             workletNode.port.onmessage = function (ev) {
               if (mySeq !== sessionSeq) return;
               var d = ev.data;
-              if (meterEl) meterEl.style.width = Math.min(100, Math.round(d.peak * 220)) + '%';
+              var peak = d.peak || 0;
+              if (meterEl) meterEl.style.width = Math.min(100, Math.round(peak * 220)) + '%';
+              if (peak < SILENCE_PEAK) {
+                silentFrames += 1;
+                if (silentFrames > SILENCE_FRAME_LIMIT) {
+                  pending = []; held = 0;
+                  if (!audioPaused && ws === socket && socket.readyState === WebSocket.OPEN) {
+                    audioPaused = true;
+                    socket.send(JSON.stringify({ type: 'end' }));
+                  }
+                  return;
+                }
+              } else {
+                silentFrames = 0;
+                audioPaused = false;
+              }
               pending.push(d.pcm);
               held += d.pcm.length;
               if (held < FRAME) return;

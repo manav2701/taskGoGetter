@@ -11,6 +11,11 @@ import {
   resolvePersonForSession,
 } from '../db/repositories/people.js';
 import { recordAppEvent } from '../db/repositories/telemetry.js';
+import {
+  checkAiBudget,
+  recordAiUsage,
+  type ResolvedAiGuardrails,
+} from '../db/repositories/usage.js';
 import { getLocalParts } from '../engine/dates.js';
 import type { ProofPipeline } from '../proof/pipeline.js';
 import type { PulseSlackClient } from '../slack/client.js';
@@ -79,8 +84,121 @@ export interface VoiceProxyDeps {
   allowUnauthenticatedPreview?: boolean;
 }
 
+export function computePcmPeakAmplitude(pcm: Buffer): number {
+  let maxAbs = 0;
+  for (let i = 0; i + 1 < pcm.length; i += 2) {
+    const sample = Math.abs(pcm.readInt16LE(i));
+    if (sample > maxAbs) maxAbs = sample;
+  }
+  return maxAbs / 32768;
+}
+
+export function estimateVoiceSessionUsage(input: {
+  pcmInBytes: number;
+  pcmOutBytes: number;
+  metaPromptTokens: number;
+  metaResponseTokens: number;
+}): { tokensIn: number; tokensOut: number; costUsd: number } {
+  // Gemini Live audio runs at ~25 tokens/sec (16kHz mono = 32KB/s in, 24kHz mono = 48KB/s out)
+  const estIn = Math.max(input.metaPromptTokens, Math.round((input.pcmInBytes / 32_000) * 25));
+  const estOut = Math.max(input.metaResponseTokens, Math.round((input.pcmOutBytes / 48_000) * 25));
+  const costUsd = (estIn * 3.0 + estOut * 12.0) / 1_000_000;
+  return { tokensIn: estIn, tokensOut: estOut, costUsd };
+}
+
+export class VoiceSessionGuard {
+  private lastActivityMs: number;
+  private idleWarned = false;
+  private toolCalls = 0;
+
+  constructor(
+    private readonly guardrails: ResolvedAiGuardrails,
+    private readonly baselineSpend: { todayUsd: number; monthUsd: number },
+    private readonly startedAtMs: number = Date.now(),
+  ) {
+    this.lastActivityMs = startedAtMs;
+  }
+
+  recordActivity(nowMs: number = Date.now()): void {
+    this.lastActivityMs = nowMs;
+    this.idleWarned = false;
+  }
+
+  consumeToolCall(): { allowed: boolean; count: number; limit: number } {
+    this.toolCalls += 1;
+    const limit = this.guardrails.voiceMaxToolsPerSession;
+    return { allowed: this.toolCalls <= limit, count: this.toolCalls, limit };
+  }
+
+  evaluate(
+    nowMs: number,
+    sessionCostUsd: number,
+  ):
+    | { action: 'ok' }
+    | { action: 'warn_idle'; secondsRemaining: number; message: string }
+    | {
+        action: 'disconnect';
+        reason: 'idle_timeout' | 'max_duration' | 'budget_exceeded';
+        message: string;
+      } {
+    if (
+      this.guardrails.dailyBudgetUsd > 0 &&
+      this.baselineSpend.todayUsd + sessionCostUsd >= this.guardrails.dailyBudgetUsd
+    ) {
+      return {
+        action: 'disconnect',
+        reason: 'budget_exceeded',
+        message: `Live voice stopped: daily AI limit ($${this.guardrails.dailyBudgetUsd.toFixed(2)}) reached.`,
+      };
+    }
+    if (
+      this.guardrails.monthlyBudgetUsd > 0 &&
+      this.baselineSpend.monthUsd + sessionCostUsd >= this.guardrails.monthlyBudgetUsd
+    ) {
+      return {
+        action: 'disconnect',
+        reason: 'budget_exceeded',
+        message: `Live voice stopped: monthly AI limit ($${this.guardrails.monthlyBudgetUsd.toFixed(2)}) reached.`,
+      };
+    }
+
+    const maxDurationMs = this.guardrails.voiceMaxMinutes * 60_000;
+    if (nowMs - this.startedAtMs >= maxDurationMs) {
+      return {
+        action: 'disconnect',
+        reason: 'max_duration',
+        message: `Session reached the ${this.guardrails.voiceMaxMinutes}-minute max call limit and auto-closed.`,
+      };
+    }
+
+    const idleLimitMs = this.guardrails.voiceIdleSeconds * 1000;
+    const idleElapsedMs = nowMs - this.lastActivityMs;
+    if (idleElapsedMs >= idleLimitMs) {
+      return {
+        action: 'disconnect',
+        reason: 'idle_timeout',
+        message: `No speech detected for ${this.guardrails.voiceIdleSeconds}s — Mo auto-disconnected to protect AI budget.`,
+      };
+    }
+
+    const warnLeadMs = Math.min(15_000, Math.floor(idleLimitMs / 3));
+    if (!this.idleWarned && idleElapsedMs >= idleLimitMs - warnLeadMs) {
+      this.idleWarned = true;
+      const secondsRemaining = Math.max(1, Math.ceil((idleLimitMs - idleElapsedMs) / 1000));
+      return {
+        action: 'warn_idle',
+        secondsRemaining,
+        message: `Still there? Mo will auto-disconnect in ${secondsRemaining}s of silence to save AI credits.`,
+      };
+    }
+
+    return { action: 'ok' };
+  }
+}
+
 export function attachVoiceWebSocketServer(server: HttpServer, deps: VoiceProxyDeps): WebSocketServer {
   const wss = new WebSocketServer({ noServer: true });
+  const activeSocketsByUser = new Map<string, WebSocket>();
 
   server.on('upgrade', (req: IncomingMessage, socket: Duplex, head: Buffer) => {
     const url = new URL(req.url ?? '/', 'http://localhost');
@@ -129,7 +247,39 @@ export function attachVoiceWebSocketServer(server: HttpServer, deps: VoiceProxyD
           browserWs.close(1008, 'Manager access required');
           return;
         }
-        handleVoiceSession(browserWs, user!, deps);
+
+        const budget = await checkAiBudget(deps.db, deps.config).catch(() => null);
+        if (budget && !budget.allowed) {
+          sendJsonToBrowser(browserWs, {
+            type: 'error',
+            message: budget.reason ?? 'AI budget limit reached.',
+          });
+          browserWs.close(1008, 'AI budget limit reached');
+          return;
+        }
+
+        const userKey = (actorPerson?.slackUserId ?? user!.email).toLowerCase();
+        const prior = activeSocketsByUser.get(userKey);
+        if (prior && prior !== browserWs && prior.readyState === WebSocket.OPEN) {
+          sendJsonToBrowser(prior, {
+            type: 'timeout',
+            message: 'Voice session moved to a newer browser tab.',
+          });
+          prior.close(1000, 'Replaced by newer voice tab');
+        }
+        activeSocketsByUser.set(userKey, browserWs);
+        browserWs.once('close', () => {
+          if (activeSocketsByUser.get(userKey) === browserWs) {
+            activeSocketsByUser.delete(userKey);
+          }
+        });
+
+        handleVoiceSession(browserWs, user!, deps, {
+          guardrails: budget?.guardrails,
+          baselineSpend: budget
+            ? { todayUsd: budget.spend.todayUsd, monthUsd: budget.spend.monthUsd }
+            : { todayUsd: 0, monthUsd: 0 },
+        });
       })();
     });
   });
@@ -143,7 +293,15 @@ function sendJsonToBrowser(ws: WebSocket, payload: Record<string, unknown>): voi
   }
 }
 
-function handleVoiceSession(browserWs: WebSocket, user: SessionUser, deps: VoiceProxyDeps): void {
+function handleVoiceSession(
+  browserWs: WebSocket,
+  user: SessionUser,
+  deps: VoiceProxyDeps,
+  options: {
+    guardrails?: ResolvedAiGuardrails;
+    baselineSpend?: { todayUsd: number; monthUsd: number };
+  } = {},
+): void {
   const apiKey = deps.config.GEMINI_API_KEY;
   if (!apiKey) {
     sendJsonToBrowser(browserWs, {
@@ -154,12 +312,30 @@ function handleVoiceSession(browserWs: WebSocket, user: SessionUser, deps: Voice
     return;
   }
 
+  const guardrails: ResolvedAiGuardrails = options.guardrails ?? {
+    paused: false,
+    dailyBudgetUsd: deps.config.AI_DAILY_BUDGET_USD,
+    monthlyBudgetUsd: deps.config.AI_MONTHLY_BUDGET_USD,
+    voiceIdleSeconds: deps.config.VOICE_IDLE_TIMEOUT_SECONDS,
+    voiceMaxMinutes: deps.config.VOICE_MAX_SESSION_MINUTES,
+    voiceMaxToolsPerSession: deps.config.VOICE_MAX_TOOLS_PER_SESSION,
+  };
+  const guard = new VoiceSessionGuard(
+    guardrails,
+    options.baselineSpend ?? { todayUsd: 0, monthUsd: 0 },
+  );
+
   const upstreamUrl = `${GEMINI_LIVE_WS_HOST}?key=${encodeURIComponent(apiKey)}`;
   const geminiWs = new WebSocket(upstreamUrl);
   const sessionId = crypto.randomUUID().slice(0, 8);
   let closed = false;
+  let usageRecorded = false;
   let heardBuf = '';
   let saidBuf = '';
+  let pcmInBytes = 0;
+  let pcmOutBytes = 0;
+  let metaPromptTokens = 0;
+  let metaResponseTokens = 0;
   let toolQueue: Promise<void> = Promise.resolve();
   let lastAssignRecord: { request: string; atMs: number; summary: string } | null = null;
 
@@ -199,11 +375,39 @@ function handleVoiceSession(browserWs: WebSocket, user: SessionUser, deps: Voice
     }
   };
 
+  const flushVoiceUsage = (): void => {
+    if (usageRecorded) return;
+    usageRecorded = true;
+    const est = estimateVoiceSessionUsage({
+      pcmInBytes,
+      pcmOutBytes,
+      metaPromptTokens,
+      metaResponseTokens,
+    });
+    if (est.tokensIn > 0 || est.tokensOut > 0 || est.costUsd > 0) {
+      void recordAiUsage(deps.db, {
+        kind: 'voice',
+        model: deps.config.GEMINI_LIVE_MODEL,
+        tokensIn: est.tokensIn,
+        tokensOut: est.tokensOut,
+        costUsd: est.costUsd,
+        createdBy: actorPerson?.slackUserId ?? user.slackUserId ?? user.email,
+      }).catch(() => undefined);
+    }
+  };
+
+  let guardTimer: NodeJS.Timeout | null = null;
+
   const closeBoth = (): void => {
     if (closed) return;
     closed = true;
+    if (guardTimer) {
+      clearInterval(guardTimer);
+      guardTimer = null;
+    }
     flushHeard();
     flushSaid();
+    flushVoiceUsage();
     try {
       if (geminiWs.readyState === WebSocket.OPEN || geminiWs.readyState === WebSocket.CONNECTING) {
         geminiWs.close();
@@ -219,6 +423,29 @@ function handleVoiceSession(browserWs: WebSocket, user: SessionUser, deps: Voice
       /* ignore */
     }
   };
+
+  guardTimer = setInterval(() => {
+    if (closed) return;
+    const est = estimateVoiceSessionUsage({
+      pcmInBytes,
+      pcmOutBytes,
+      metaPromptTokens,
+      metaResponseTokens,
+    });
+    const verdict = guard.evaluate(Date.now(), est.costUsd);
+    if (verdict.action === 'warn_idle') {
+      sendJsonToBrowser(browserWs, { type: 'notice', message: verdict.message });
+    } else if (verdict.action === 'disconnect') {
+      logVoiceEvent('session', `Auto-closed voice session (${verdict.reason}): ${verdict.message}`);
+      sendJsonToBrowser(browserWs, {
+        type: 'timeout',
+        reason: verdict.reason,
+        message: verdict.message,
+      });
+      closeBoth();
+    }
+  }, 5000);
+  guardTimer.unref();
 
   let actorPerson: PersonRecord | null = null;
 
@@ -303,8 +530,22 @@ function handleVoiceSession(browserWs: WebSocket, user: SessionUser, deps: Voice
     }
 
     if (msg.setupComplete !== undefined) {
+      guard.recordActivity();
       sendJsonToBrowser(browserWs, { type: 'ready' });
       return;
+    }
+
+    const um = msg.usageMetadata as
+      | { promptTokenCount?: number; responseTokenCount?: number; candidatesTokenCount?: number }
+      | undefined;
+    if (um) {
+      if (typeof um.promptTokenCount === 'number') {
+        metaPromptTokens = Math.max(metaPromptTokens, um.promptTokenCount);
+      }
+      const outTok = um.responseTokenCount ?? um.candidatesTokenCount;
+      if (typeof outTok === 'number') {
+        metaResponseTokens = Math.max(metaResponseTokens, outTok);
+      }
     }
 
     const sc = msg.serverContent as Record<string, unknown> | undefined;
@@ -315,11 +556,13 @@ function handleVoiceSession(browserWs: WebSocket, user: SessionUser, deps: Voice
       }
       const inTx = (sc.inputTranscription as { text?: string } | undefined)?.text;
       if (inTx) {
+        guard.recordActivity();
         heardBuf += inTx;
         sendJsonToBrowser(browserWs, { type: 'heard', text: inTx });
       }
       const outTx = (sc.outputTranscription as { text?: string } | undefined)?.text;
       if (outTx) {
+        guard.recordActivity();
         flushHeard();
         saidBuf += outTx;
         sendJsonToBrowser(browserWs, { type: 'said', text: outTx });
@@ -329,7 +572,9 @@ function handleVoiceSession(browserWs: WebSocket, user: SessionUser, deps: Voice
         for (const p of parts) {
           const b64 = (p.inlineData as { data?: string } | undefined)?.data;
           if (b64 && browserWs.readyState === WebSocket.OPEN) {
+            guard.recordActivity();
             const pcm = Buffer.from(b64, 'base64');
+            pcmOutBytes += pcm.length;
             browserWs.send(pcm, { binary: true });
           }
         }
@@ -352,6 +597,22 @@ function handleVoiceSession(browserWs: WebSocket, user: SessionUser, deps: Voice
         for (const call of calls) {
           const fnName = call.name ?? '';
           const fnArgs = call.args ?? {};
+          guard.recordActivity();
+          const toolBudget = guard.consumeToolCall();
+          if (!toolBudget.allowed) {
+            const capMsg = `Tool call limit (${toolBudget.limit}) reached for this voice session. Stop calling tools and give a brief summary.`;
+            logVoiceEvent('tool', capMsg, { fnName, ok: false });
+            sendJsonToBrowser(browserWs, {
+              type: 'notice',
+              message: `Session tool limit (${toolBudget.limit}) reached — ask in a new turn if you need more actions.`,
+            });
+            responses.push({
+              id: call.id,
+              name: fnName,
+              response: { error: capMsg },
+            });
+            continue;
+          }
           try {
             if (fnName === 'assign_and_elaborate_tasks' && !fnArgs.previewOnly && fnArgs.confirmed === true) {
               const reqText = typeof fnArgs.request === 'string' ? fnArgs.request.trim() : '';
@@ -445,6 +706,10 @@ function handleVoiceSession(browserWs: WebSocket, user: SessionUser, deps: Voice
 
     if (isBinary) {
       const pcm = Buffer.isBuffer(data) ? data : Buffer.from(data as ArrayBuffer);
+      pcmInBytes += pcm.length;
+      if (computePcmPeakAmplitude(pcm) >= 0.012) {
+        guard.recordActivity();
+      }
       const frame = {
         realtimeInput: {
           audio: {
@@ -460,6 +725,7 @@ function handleVoiceSession(browserWs: WebSocket, user: SessionUser, deps: Voice
     try {
       const msg = JSON.parse(String(data)) as { type?: string; text?: string };
       if (msg.type === 'text' && typeof msg.text === 'string' && msg.text.trim()) {
+        guard.recordActivity();
         logVoiceEvent('typed', msg.text.trim());
         geminiWs.send(
           JSON.stringify({

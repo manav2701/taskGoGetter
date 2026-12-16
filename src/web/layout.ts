@@ -136,6 +136,10 @@ export function renderNotice(query: URLSearchParams, config: AppConfig): string 
       tone = 'warn';
       text = 'The AI could not draft this just now, so here is a blank plan.';
       break;
+    case 'ai_budget':
+      tone = 'warn';
+      text = 'AI budget limit reached or AI agents are paused in Guardrails (?tab=ai), so here is a blank plan.';
+      break;
     case 'gone':
       tone = 'warn';
       text = 'That plan was already assigned or removed.';

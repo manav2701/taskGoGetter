@@ -49,6 +49,11 @@ const envSchema = z.object({
   GEMINI_LIVE_MODEL: z.string().default('gemini-3.8-live'),
   GEMINI_VOICE: z.string().default('Puck'),
   GEMINI_MAX_OUTPUT_TOKENS: z.coerce.number().int().positive().default(2048),
+  AI_DAILY_BUDGET_USD: z.coerce.number().min(0).default(2.0),
+  AI_MONTHLY_BUDGET_USD: z.coerce.number().min(0).default(25.0),
+  VOICE_IDLE_TIMEOUT_SECONDS: z.coerce.number().int().min(15).max(3600).default(90),
+  VOICE_MAX_SESSION_MINUTES: z.coerce.number().int().min(1).max(120).default(10),
+  VOICE_MAX_TOOLS_PER_SESSION: z.coerce.number().int().min(1).max(100).default(20),
 
   OPENROUTER_API_KEY: z.string().optional(),
   OPENROUTER_MODEL_CHEAP: z.string().default(''),

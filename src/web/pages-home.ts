@@ -1,6 +1,8 @@
+import { defaultAiSettings, getAiSettings } from '../db/repositories/settings.js';
 import { getTaskDraft, listRecentTaskDrafts } from '../db/repositories/drafts.js';
 import { listPeopleWithLoad, type PersonWithLoad } from '../db/repositories/people.js';
 import { listMonthlyCompletionChecklist } from '../db/repositories/tasks.js';
+import { resolveAiGuardrails, type ResolvedAiGuardrails } from '../db/repositories/usage.js';
 import { MONTH_NAMES, monthDateBounds, parseYearMonth } from '../engine/dates.js';
 import { COMPANIES, TASK_PRIORITIES, type DraftTaskProposal } from '../types/domain.js';
 import { VOICE_AVATAR_SVG } from './avatar.js';
@@ -199,25 +201,31 @@ function renderPlanReview(
   </section>`;
 }
 
-function renderMainVoiceAgent(): string {
+function renderMainVoiceAgent(guardrails: ResolvedAiGuardrails): string {
+  const guardBadge = guardrails.paused
+    ? '<span class="pill pill-red" style="font-size:11px;padding:2px 8px">AI PAUSED</span>'
+    : '<span class="pill" id="va-mood-pill" style="font-size:11px;padding:2px 8px">IDLE</span>';
+  const guardHint = guardrails.paused
+    ? 'AI is currently paused by manager guardrails (?tab=ai).'
+    : `Auto-stops after ${guardrails.voiceIdleSeconds}s silence · ${guardrails.voiceMaxMinutes}m max · Proofs in Slack`;
   return `
   <section class="browser-box" id="voice-agent" aria-label="Mo, your voice agent">
     <div class="browser-bar">
       <span class="browser-title va-title-lg">MO, YOUR VOICE AGENT</span>
-      <span class="pill" id="va-mood-pill" style="font-size:11px;padding:2px 8px">IDLE</span>
+      ${guardBadge}
     </div>
     <div class="va-studio-body">
       <div class="va-left">
-        <button type="button" class="va-stage" id="va-orb" data-mood="idle" aria-label="Start or stop Mo live Voice Agent">
+        <button type="button" class="va-stage" id="va-orb" data-mood="idle" aria-label="Start or stop Mo live Voice Agent"${guardrails.paused ? ' disabled' : ''}>
           ${VOICE_AVATAR_SVG}
         </button>
-        <button type="button" class="btn small" id="va-toggle-btn">Start Live Voice</button>
+        <button type="button" class="btn small" id="va-toggle-btn"${guardrails.paused ? ' disabled' : ''}>${guardrails.paused ? 'AI Paused' : 'Start Live Voice'}</button>
         <div class="va-meter"><div id="va-meter-bar"></div></div>
       </div>
       <div class="va-right">
         <div class="va-status-row">
-          <span id="va-state" class="small" style="font-weight:700">Click Mo or Start Live Voice to talk</span>
-          <span class="muted small">Proofs are uploaded in Slack</span>
+          <span id="va-state" class="small" style="font-weight:700">${guardrails.paused ? 'AI paused — resume in AI Models to talk' : 'Click Mo or Start Live Voice to talk'}</span>
+          <span class="muted small">${escapeHtml(guardHint)}</span>
         </div>
         <div class="va-log" id="va-log">
           <p class="va-msg pulse">Hi, I&#39;m Mo! Ask me to delegate &amp; elaborate tasks, check FCB Academy / Esqyre / Fractur schedules, send Slack reminders, or inspect AI scores out of 100. Work proof files must be attached directly in Slack.</p>
@@ -275,13 +283,15 @@ export async function renderHome(ctx: PageCtx): Promise<PageResult> {
   const { ymStr, firstOfMonth, lastOfMonth } = monthDateBounds(year, month);
   const monthLabel = `${MONTH_NAMES[month - 1] ?? ymStr} ${year}`;
 
-  const [shell, people, recent, draft, monthlyChecklist] = await Promise.all([
+  const [shell, people, recent, draft, monthlyChecklist, aiSettings] = await Promise.all([
     ctx.shell,
     listPeopleWithLoad(db, todayIso),
     listRecentTaskDrafts(db, 8),
     validDraftId ? getTaskDraft(db, validDraftId) : Promise.resolve(null),
     listMonthlyCompletionChecklist(db, { fromDate: firstOfMonth, toDate: lastOfMonth }),
+    getAiSettings(db, defaultAiSettings(ctx.config)).catch(() => defaultAiSettings(ctx.config)),
   ]);
+  const guardrails = resolveAiGuardrails(ctx.config, aiSettings);
   const { reviewQueue, openTasks } = shell;
   const peopleById = new Map(people.map((p) => [p.slackUserId, p]));
 
@@ -395,7 +405,7 @@ export async function renderHome(ctx: PageCtx): Promise<PageResult> {
         .join('')}</ul>`
     : `<div class="empty"><strong>No plans yet</strong><span>Delegate work above and it will show up here.</span></div>`;
 
-  const mainVoiceAgent = renderMainVoiceAgent();
+  const mainVoiceAgent = renderMainVoiceAgent(guardrails);
   const topWorkspace = activeDraft
     ? `${compose}${mainVoiceAgent}`
     : `<div class="cols">${mainVoiceAgent}${compose}</div>`;

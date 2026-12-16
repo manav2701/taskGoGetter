@@ -14,6 +14,16 @@ export const AiSettingsSchema = z.object({
   audioModel: z.string().default(''),
   maxOutputTokens: z.number().int().positive().max(8192),
   pdfEngine: z.enum(['auto', 'native', 'mistral-ocr']),
+  /** Daily AI spend cap in USD (0 = unlimited). */
+  dailyBudgetUsd: z.number().min(0).max(10000).optional(),
+  /** Monthly AI spend cap in USD (0 = unlimited). */
+  monthlyBudgetUsd: z.number().min(0).max(100000).optional(),
+  /** Live Voice (Mo) auto-disconnect timeout after silence/inactivity in seconds. */
+  voiceIdleSeconds: z.number().int().min(15).max(3600).optional(),
+  /** Live Voice (Mo) maximum single-session duration in minutes. */
+  voiceMaxMinutes: z.number().int().min(1).max(120).optional(),
+  /** Emergency kill switch to pause all AI text/voice/proof calls immediately. */
+  aiPaused: z.boolean().optional(),
 });
 
 export type AiSettings = z.infer<typeof AiSettingsSchema>;
@@ -34,6 +44,10 @@ export function defaultAiSettings(env: {
   OPENROUTER_MODEL_AUDIO: string;
   GEMINI_MAX_OUTPUT_TOKENS: number;
   AI_PDF_ENGINE: PdfEngine;
+  AI_DAILY_BUDGET_USD?: number;
+  AI_MONTHLY_BUDGET_USD?: number;
+  VOICE_IDLE_TIMEOUT_SECONDS?: number;
+  VOICE_MAX_SESSION_MINUTES?: number;
 }): AiSettings {
   const openrouter = env.AI_PROVIDER === 'openrouter';
   return {
@@ -43,6 +57,11 @@ export function defaultAiSettings(env: {
     audioModel: openrouter ? env.OPENROUTER_MODEL_AUDIO : env.GEMINI_MODEL_CAPABLE,
     maxOutputTokens: env.GEMINI_MAX_OUTPUT_TOKENS,
     pdfEngine: env.AI_PDF_ENGINE,
+    dailyBudgetUsd: env.AI_DAILY_BUDGET_USD ?? 2.0,
+    monthlyBudgetUsd: env.AI_MONTHLY_BUDGET_USD ?? 25.0,
+    voiceIdleSeconds: env.VOICE_IDLE_TIMEOUT_SECONDS ?? 90,
+    voiceMaxMinutes: env.VOICE_MAX_SESSION_MINUTES ?? 10,
+    aiPaused: false,
   };
 }
 

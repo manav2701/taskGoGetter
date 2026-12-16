@@ -2,7 +2,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { PGlite } from '@electric-sql/pglite';
 import { upsertPeople } from '../src/db/repositories/people.js';
 import { getTaskById, upsertTasks } from '../src/db/repositories/tasks.js';
-import { localDateTimeToUtc } from '../src/engine/dates.js';
+import { getLocalParts, localDateTimeToUtc } from '../src/engine/dates.js';
 import { computeTargetRung, computeTimedLadderThresholds, evaluateTaskEscalation } from '../src/engine/ladder.js';
 import { TaskSweeper } from '../src/engine/sweeper.js';
 import { PulseSlackClient } from '../src/slack/client.js';
@@ -228,6 +228,7 @@ describe('Percentage Reminders (50% / 85% / Due / +1d / +3d Final), Friday Diges
     expect(sentMessages.length).toBe(countBefore);
 
     // Interactive AI agent (requireConfirmation: true) MUST hold draft for Manager Confirmation before creating
+    const currentDubaiDateIso = getLocalParts(new Date(), 'Asia/Dubai').dateIso;
     const { ai } = createFakeAiRouter({
       respond: () => ({
         data: {
@@ -235,7 +236,7 @@ describe('Percentage Reminders (50% / 85% / Due / +1d / +3d Final), Friday Diges
             {
               title: 'Prepare 20 UAE sponsorship pitch emails for FCB Academy UAE',
               owner_hint: 'Sarah Ali',
-              due_date: '2026-12-15',
+              due_date: currentDubaiDateIso,
               due_time: '17:00',
               company: 'FCB Academy UAE',
               priority: 'high',
@@ -258,7 +259,7 @@ describe('Percentage Reminders (50% / 85% / Due / +1d / +3d Final), Friday Diges
     expect(draftRes.data.awaitingManagerConfirmation).toBe(true);
     expect(draftRes.prose).toContain('Main task:');
     expect(draftRes.prose).toContain('Subtasks:');
-    expect(draftRes.prose).toContain('2026-12-15 at 17:00');
+    expect(draftRes.prose).toContain(`${currentDubaiDateIso} at 17:00`);
     expect(createdSlackItems).toBe(0); // Not created until Manager confirms!
 
     const draftId = String(draftRes.data.draftId);
@@ -270,7 +271,7 @@ describe('Percentage Reminders (50% / 85% / Due / +1d / +3d Final), Friday Diges
     expect(confirmRes.prose).toContain('Confirmed & delegated 1 task');
     expect(createdSlackItems).toBe(1);
     const saved = await getTaskById(db, 'Rec_NEW_1');
-    expect(saved?.dueDate).toBe('2026-12-15');
+    expect(saved?.dueDate).toBe(currentDubaiDateIso);
     expect(saved?.dueTime).toBe('17:00');
   });
 });

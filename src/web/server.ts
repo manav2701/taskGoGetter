@@ -47,7 +47,7 @@ import {
   updateLeaveStatus,
 } from '../db/repositories/leave.js';
 import { listProofsForTask } from '../db/repositories/proofs.js';
-import { saveAiSettings } from '../db/repositories/settings.js';
+import { defaultAiSettings, getAiSettings, saveAiSettings } from '../db/repositories/settings.js';
 import {
   addTaskComment,
   deleteTaskCompletely,
@@ -56,7 +56,7 @@ import {
 } from '../db/repositories/tasks.js';
 import { deleteTeam, saveTeam, setDashboardManagersBulk } from '../db/repositories/teams.js';
 import { getLatestSweepRun, recordAppEvent } from '../db/repositories/telemetry.js';
-import { recordAiUsage } from '../db/repositories/usage.js';
+import { AiBudgetExceededError, recordAiUsage } from '../db/repositories/usage.js';
 import {
   getLocalParts,
   isValidIsoDate,
@@ -843,7 +843,7 @@ export function createHttpHandler(deps: HttpHandlerDeps) {
                 message: error instanceof Error ? error.message : String(error),
               }).catch(() => undefined);
               tasks = [blankProposal()];
-              notice = 'ai_fail';
+              notice = error instanceof AiBudgetExceededError ? 'ai_budget' : 'ai_fail';
             }
           }
 
@@ -1391,22 +1391,30 @@ export function createHttpHandler(deps: HttpHandlerDeps) {
             sendJson(res, 400, { error: 'Message is required.' });
             return;
           }
-          const out = await runPulseAssistantTurn({
-            ctx: {
-              config,
-              db,
-              slack: deps.slack,
-              listRepo: deps.listRepo,
-              ai: deps.ai,
-              proofPipeline: deps.proofPipeline,
-              actorEmail: sessionUser.email,
-              actorName: sessionUser.name,
-              actorSlackId: actorId,
-            },
-            message: msg,
-            channelLabel: 'web',
-          });
-          sendJson(res, 200, out);
+          try {
+            const out = await runPulseAssistantTurn({
+              ctx: {
+                config,
+                db,
+                slack: deps.slack,
+                listRepo: deps.listRepo,
+                ai: deps.ai,
+                proofPipeline: deps.proofPipeline,
+                actorEmail: sessionUser.email,
+                actorName: sessionUser.name,
+                actorSlackId: actorId,
+              },
+              message: msg,
+              channelLabel: 'web',
+            });
+            sendJson(res, 200, out);
+          } catch (error) {
+            if (error instanceof AiBudgetExceededError) {
+              sendJson(res, 429, { error: error.message });
+              return;
+            }
+            throw error;
+          }
           return;
         }
 
@@ -1756,6 +1764,29 @@ export function createHttpHandler(deps: HttpHandlerDeps) {
         /* ------------------------------------------------ AI settings */
         if (method === 'POST' && subPath === '/ai/settings') {
           const form = await readFormBody(req);
+          const current = await getAiSettings(db, defaultAiSettings(config));
+          const togglePause = form.get('togglePause');
+          if (togglePause === '1' || togglePause === '0') {
+            const nextPaused = togglePause === '1';
+            await saveAiSettings(
+              db,
+              {
+                ...current,
+                aiPaused: nextPaused,
+              },
+              actorId,
+            );
+            await recordAppEvent(db, {
+              level: 'info',
+              category: 'ai_guardrails_updated',
+              message: `${sessionUser.name} ${nextPaused ? 'paused' : 'resumed'} all AI agents.`,
+              meta: { aiPaused: nextPaused, actorEmail: sessionUser.email },
+            }).catch(() => undefined);
+            deps.ai?.invalidateSettings();
+            redirect(res, `${basePath}?tab=ai`);
+            return;
+          }
+
           const provider = form.get('provider') === 'openrouter' ? 'openrouter' : 'gemini';
           const rawEngine = form.get('pdfEngine') ?? 'auto';
           const pdfEngine: PdfEngine = (PDF_ENGINES as string[]).includes(rawEngine)
@@ -1767,6 +1798,32 @@ export function createHttpHandler(deps: HttpHandlerDeps) {
               ? parsedTokens
               : config.GEMINI_MAX_OUTPUT_TOKENS;
 
+          const parsedDaily = Number(form.get('dailyBudgetUsd'));
+          const dailyBudgetUsd =
+            Number.isFinite(parsedDaily) && parsedDaily >= 0 && parsedDaily <= 10_000
+              ? Math.round(parsedDaily * 100) / 100
+              : (current.dailyBudgetUsd ?? config.AI_DAILY_BUDGET_USD);
+
+          const parsedMonthly = Number(form.get('monthlyBudgetUsd'));
+          const monthlyBudgetUsd =
+            Number.isFinite(parsedMonthly) && parsedMonthly >= 0 && parsedMonthly <= 100_000
+              ? Math.round(parsedMonthly * 100) / 100
+              : (current.monthlyBudgetUsd ?? config.AI_MONTHLY_BUDGET_USD);
+
+          const parsedIdle = Number(form.get('voiceIdleSeconds'));
+          const voiceIdleSeconds =
+            Number.isInteger(parsedIdle) && parsedIdle >= 15 && parsedIdle <= 3600
+              ? parsedIdle
+              : (current.voiceIdleSeconds ?? config.VOICE_IDLE_TIMEOUT_SECONDS);
+
+          const parsedMaxMin = Number(form.get('voiceMaxMinutes'));
+          const voiceMaxMinutes =
+            Number.isInteger(parsedMaxMin) && parsedMaxMin >= 1 && parsedMaxMin <= 120
+              ? parsedMaxMin
+              : (current.voiceMaxMinutes ?? config.VOICE_MAX_SESSION_MINUTES);
+
+          const aiPaused = form.get('aiPaused') === '1';
+
           await saveAiSettings(
             db,
             {
@@ -1776,9 +1833,27 @@ export function createHttpHandler(deps: HttpHandlerDeps) {
               audioModel: (form.get('audioModel') ?? '').trim(),
               maxOutputTokens,
               pdfEngine,
+              dailyBudgetUsd,
+              monthlyBudgetUsd,
+              voiceIdleSeconds,
+              voiceMaxMinutes,
+              aiPaused,
             },
             actorId,
           );
+          await recordAppEvent(db, {
+            level: 'info',
+            category: 'ai_guardrails_updated',
+            message: `${sessionUser.name} updated AI guardrails (daily=$${dailyBudgetUsd}, monthly=$${monthlyBudgetUsd}, idle=${voiceIdleSeconds}s, max=${voiceMaxMinutes}m, paused=${aiPaused}).`,
+            meta: {
+              dailyBudgetUsd,
+              monthlyBudgetUsd,
+              voiceIdleSeconds,
+              voiceMaxMinutes,
+              aiPaused,
+              actorEmail: sessionUser.email,
+            },
+          }).catch(() => undefined);
           deps.ai?.invalidateSettings();
           redirect(res, `${basePath}?tab=ai`);
           return;
