@@ -516,5 +516,14 @@ Maya Patel, maya@esqyre.com, Producer, Esqyre`,
     expect(saved?.ownerSlackId).toBe('U_ANJOOM');
     expect(saved?.dueDate).toBe('2026-12-22');
     expect(saved?.company).toBe('Esqyre');
+
+    // Reassigning an existing task via update_task notifies the new owner in Slack automatically
+    const reassign = await executePulseTool(
+      { config, db, slack, listRepo, ai, actorSlackId: 'U_MANAV', actorName: 'Manav Mehta' },
+      'update_task',
+      { taskId: 'Rec_ANJOOM_1', owner: 'Clare' },
+    );
+    expect(reassign.data.notifiedNewOwner).toBe(true);
+    expect(reassign.prose).toContain('notified new owner in Slack');
   });
 });

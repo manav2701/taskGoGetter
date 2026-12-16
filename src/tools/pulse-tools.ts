@@ -48,7 +48,12 @@ import {
   normalizeDueTime,
   parseYearMonth,
 } from '../engine/dates.js';
-import { assignDraftTasks, buildSubtasksFromStrings, createAndNotifyTasks } from '../plan/assign.js';
+import {
+  assignDraftTasks,
+  buildSubtasksFromStrings,
+  createAndNotifyTasks,
+  notifyReassignedTaskOwner,
+} from '../plan/assign.js';
 import type { ProofPipeline } from '../proof/pipeline.js';
 import type { SlackUploadedFileMeta } from '../proof/downloader.js';
 import { approveSubmittedProof, sendBackSubmittedProof } from '../proof/review-actions.js';
@@ -1137,6 +1142,27 @@ export async function executePulseTool(
           },
         });
       }
+      let notifiedNewOwner = false;
+      if (patch.ownerSlackId && patch.ownerSlackId !== task.ownerSlackId) {
+        notifiedNewOwner = await notifyReassignedTaskOwner({
+          db: ctx.db,
+          slack: ctx.slack,
+          actorId,
+          task: {
+            slackListId: task.slackListId,
+            slackItemId: task.slackItemId,
+            title: patch.title ?? task.title,
+            ownerSlackId: patch.ownerSlackId,
+            dueDate: patch.dueDate ?? task.dueDate,
+            dueTime: patch.dueTime ?? task.dueTime,
+            doneWhen: patch.doneWhen ?? task.doneWhen,
+            company: patch.company !== undefined ? patch.company : task.company,
+            priority: patch.priority ?? task.priority,
+            description: patch.description !== undefined ? patch.description : task.description,
+            subtasks: patch.subtasks ?? task.subtasks,
+          },
+        });
+      }
       if (typeof rawArgs.comment === 'string' && rawArgs.comment.trim()) {
         await addTaskComment(ctx.db, {
           taskId: task.slackItemId,
@@ -1148,8 +1174,8 @@ export async function executePulseTool(
 
       const updated = await getTaskById(ctx.db, task.slackItemId);
       return {
-        prose: `Updated "${updated?.title ?? task.title}" (status: ${updated?.status ?? task.status}, due: ${updated?.dueDate ?? 'unset'}).`,
-        data: { task: updated },
+        prose: `Updated "${updated?.title ?? task.title}" (status: ${updated?.status ?? task.status}, due: ${updated?.dueDate ?? 'unset'})${notifiedNewOwner ? ' and notified new owner in Slack' : ''}.`,
+        data: { task: updated, notifiedNewOwner },
       };
     }
 

@@ -321,6 +321,71 @@ export async function createAndNotifyTasks(deps: {
   return { created, failed, ownersNotified };
 }
 
+/**
+ * Notifies a team member in Slack when an existing task is reassigned to them
+ * (via Mo voice/chat `update_task` or dashboard edit).
+ */
+export async function notifyReassignedTaskOwner(deps: {
+  db: SqlExecutor;
+  slack: PulseSlackClient;
+  actorId: string;
+  task: {
+    slackListId: string;
+    slackItemId: string;
+    title: string;
+    ownerSlackId: string;
+    dueDate: string | null;
+    dueTime?: string | null;
+    doneWhen?: string | null;
+    company?: string | null;
+    priority?: TaskPriority | null;
+    description?: string | null;
+    subtasks?: TaskSubtask[] | null;
+  };
+}): Promise<boolean> {
+  const { db, slack, actorId, task } = deps;
+  const co = task.company ? `[${task.company}] ` : '';
+  const pri = task.priority && task.priority !== 'normal' ? ` _(${task.priority.toUpperCase()})_` : '';
+  const dueStr = task.dueDate
+    ? `due ${task.dueDate}${task.dueTime ? ` at ${task.dueTime}` : ''}`
+    : 'no due date';
+  const brief = task.description ? `\n    _${task.description}_` : '';
+  const steps = task.subtasks?.length
+    ? `\n    Checklist: ${task.subtasks.map((s) => `• ${s.title}`).join('  ')}`
+    : '';
+  const doneStr = task.doneWhen ? `\n    _Done when:_ ${task.doneWhen}` : '';
+  const dmText =
+    `<@${actorId}> assigned you a task:\n` +
+    `• ${co}*${task.title}*${pri} — ${dueStr}${brief}${steps}${doneStr}\n\n` +
+    `When finished, upload your proof directly in Slack (attach a file/PDF or link to the Slack List row, or click *Mark done* in reminders) for AI scoring.`;
+
+  try {
+    await slack.postMessage({
+      kind: 'dm',
+      userId: task.ownerSlackId,
+      text: dmText,
+      blocks: buildAssignmentDmBlocks(dmText, [
+        {
+          slackItemId: task.slackItemId,
+          slackListId: task.slackListId,
+          title: task.title,
+        },
+      ]),
+      contextLabel: `reassigned:${task.slackItemId}`,
+    });
+    return true;
+  } catch (error) {
+    await recordAppEvent(db, {
+      level: 'warn',
+      category: 'assign_notify',
+      message: `Could not notify reassigned owner ${task.ownerSlackId} for ${task.slackItemId}: ${
+        error instanceof Error ? error.message : String(error)
+      }`,
+    }).catch(() => undefined);
+    return false;
+  }
+}
+
 export async function assignDraftTasks(deps: {
   db: SqlExecutor;
   slack: PulseSlackClient;

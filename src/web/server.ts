@@ -72,6 +72,7 @@ import {
   buildSubtasksFromStrings,
   createAndNotifyTasks,
   MAX_PLAN_ROWS,
+  notifyReassignedTaskOwner,
   validatePlanRows,
   type PlanRowInput,
 } from '../plan/assign.js';
@@ -1142,6 +1143,27 @@ export function createHttpHandler(deps: HttpHandlerDeps) {
               actorName: sessionUser.name,
             },
           });
+
+          if (ownerSlackId && ownerSlackId !== task.ownerSlackId) {
+            await notifyReassignedTaskOwner({
+              db,
+              slack: deps.slack,
+              actorId,
+              task: {
+                slackListId: task.slackListId,
+                slackItemId: task.slackItemId,
+                title,
+                ownerSlackId,
+                dueDate,
+                dueTime,
+                doneWhen,
+                company,
+                priority,
+                description,
+                subtasks: task.subtasks ?? null,
+              },
+            });
+          }
 
           const sep = back.includes('?') ? '&' : '?';
           redirect(res, `${back}${sep}notice=updated`);
