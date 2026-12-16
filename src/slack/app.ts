@@ -9,6 +9,7 @@ import type { PulseSlackClient } from './client.js';
 import type { SlackListRepo } from './list-repo.js';
 import { registerActionHandlers } from './handlers/actions.js';
 import { registerCommandHandlers } from './handlers/commands.js';
+import { registerHomeHandlers } from './handlers/home.js';
 import { registerMessageHandlers } from './handlers/messages.js';
 import { registerModalHandlers } from './handlers/modals.js';
 
@@ -99,6 +100,15 @@ export function createBoltApp(deps: {
   });
 
   registerMessageHandlers(app, {
+    config: deps.config,
+    db: deps.db,
+    slack: deps.slack,
+    listRepo: deps.listRepo,
+    ai: deps.ai,
+    proofPipeline: deps.proofPipeline,
+  });
+
+  registerHomeHandlers(app, {
     config: deps.config,
     db: deps.db,
     slack: deps.slack,

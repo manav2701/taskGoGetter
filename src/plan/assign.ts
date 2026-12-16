@@ -259,32 +259,43 @@ export async function createAndNotifyTasks(deps: {
     });
 
     for (const [ownerId, tasks] of byOwner) {
-      const lines = tasks
+      const compactLines = tasks
         .map((t) => {
           const co = t.company ? `[${t.company}] ` : '';
-          const pri = t.priority !== 'normal' ? ` _(${t.priority.toUpperCase()})_` : '';
+          const pri = t.priority !== 'normal' ? ` (${t.priority.toUpperCase()})` : '';
           const r = rowById.get(t.slackItemId);
           const timeStr = t.dueTime ? ` at ${t.dueTime}` : '';
-          const brief = r?.description ? `\n    _${r.description}_` : '';
-          const steps = r?.subtasks?.length
-            ? `\n    Checklist: ${r.subtasks.map((s) => `• ${s.title}`).join('  ')}`
-            : '';
-          return `• ${co}*${t.title}*${pri} — due ${t.dueDate}${timeStr}${brief}${steps}\n    _Done when:_ ${r?.doneWhen ?? ''}`;
+          return `• ${co}*${t.title}*${pri} — due ${t.dueDate}${timeStr} — Done when: ${r?.doneWhen ?? ''}`;
         })
         .join('\n');
 
       try {
-        const dmText =
-          `<@${actorId}> assigned you ${tasks.length === 1 ? 'a new task' : `${tasks.length} new tasks`}:\n` +
-          `${lines}\n\n` +
-          `When finished, upload your proof directly in Slack (attach a file/PDF or link to the Slack List row, or click *Mark done* in reminders) for AI scoring.`;
+        const headerLine =
+          ownerId === actorId
+            ? `You added ${tasks.length === 1 ? 'a self-task' : `${tasks.length} self-tasks`}:`
+            : `<@${actorId}> assigned you ${tasks.length === 1 ? 'a new task' : `${tasks.length} new tasks`}:`;
+        const dmText = `${headerLine}\n${compactLines}`;
         await slack.postMessage({
           kind: 'dm',
           userId: ownerId,
           text: dmText,
           blocks: buildAssignmentDmBlocks(
-            dmText,
-            tasks.map((t) => ({ slackItemId: t.slackItemId, slackListId: listId, title: t.title })),
+            headerLine,
+            tasks.map((t) => {
+              const r = rowById.get(t.slackItemId);
+              return {
+                slackItemId: t.slackItemId,
+                slackListId: listId,
+                title: t.title,
+                company: t.company,
+                dueDate: t.dueDate,
+                dueTime: t.dueTime ?? '18:00',
+                status: 'Not started',
+                priority: t.priority,
+                doneWhen: r?.doneWhen ?? null,
+                subtasksCount: r?.subtasks?.length ?? 0,
+              };
+            }),
           ),
           contextLabel: contextTag,
         });
@@ -349,26 +360,26 @@ export async function notifyReassignedTaskOwner(deps: {
   const dueStr = task.dueDate
     ? `due ${task.dueDate}${task.dueTime ? ` at ${task.dueTime}` : ''}`
     : 'no due date';
-  const brief = task.description ? `\n    _${task.description}_` : '';
-  const steps = task.subtasks?.length
-    ? `\n    Checklist: ${task.subtasks.map((s) => `• ${s.title}`).join('  ')}`
-    : '';
-  const doneStr = task.doneWhen ? `\n    _Done when:_ ${task.doneWhen}` : '';
-  const dmText =
-    `<@${actorId}> assigned you a task:\n` +
-    `• ${co}*${task.title}*${pri} — ${dueStr}${brief}${steps}${doneStr}\n\n` +
-    `When finished, upload your proof directly in Slack (attach a file/PDF or link to the Slack List row, or click *Mark done* in reminders) for AI scoring.`;
+  const headerLine = `<@${actorId}> reassigned a task to you:`;
+  const dmText = `${headerLine}\n• ${co}*${task.title}*${pri} — ${dueStr}`;
 
   try {
     await slack.postMessage({
       kind: 'dm',
       userId: task.ownerSlackId,
       text: dmText,
-      blocks: buildAssignmentDmBlocks(dmText, [
+      blocks: buildAssignmentDmBlocks(headerLine, [
         {
           slackItemId: task.slackItemId,
           slackListId: task.slackListId,
           title: task.title,
+          company: task.company ?? null,
+          dueDate: task.dueDate,
+          dueTime: task.dueTime ?? null,
+          status: 'Not started',
+          priority: task.priority ?? 'normal',
+          doneWhen: task.doneWhen ?? null,
+          subtasksCount: task.subtasks?.length ?? 0,
         },
       ]),
       contextLabel: `reassigned:${task.slackItemId}`,

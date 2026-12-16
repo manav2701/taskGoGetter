@@ -12,6 +12,13 @@ export const ACTION_IDS = {
   STILL_BLOCKED: 'pulse_still_blocked',
   UNBLOCKED: 'pulse_unblocked',
   COPY_AI_PROMPT: 'pulse_copy_ai_prompt',
+  HOME_NEW_SELF_TASK: 'pulse_home_new_self_task',
+  HOME_ASSIGN_TEAM: 'pulse_home_assign_team',
+  HOME_ASK_MO: 'pulse_home_ask_mo',
+  HOME_REQUEST_LEAVE: 'pulse_home_request_leave',
+  HOME_REFRESH: 'pulse_home_refresh',
+  HOME_START_TASK: 'pulse_home_start_task',
+  HOME_TASK_OVERFLOW: 'pulse_home_task_overflow',
 } as const;
 
 export const CALLBACK_IDS = {
@@ -19,6 +26,10 @@ export const CALLBACK_IDS = {
   BLOCKED_MODAL: 'pulse_blocked_submit',
   ASSIGN_MODAL: 'pulse_assign_confirm_submit',
   SEND_BACK_MODAL: 'pulse_send_back_submit',
+  SELF_TASK_MODAL: 'pulse_self_task_submit',
+  TEAM_ASSIGN_MODAL: 'pulse_team_assign_submit',
+  ASK_MO_MODAL: 'pulse_ask_mo_submit',
+  LEAVE_MODAL: 'pulse_leave_submit',
 } as const;
 
 const RUNG_INTROS: Record<EscalationRung, string> = {
@@ -112,33 +123,156 @@ export function buildNudgeDmBlocks(task: TaskRecord, rung: EscalationRung): Know
   ];
 }
 
-export function buildAssignmentDmBlocks(
-  summaryMarkdown: string,
-  tasks: Array<{ slackItemId: string; slackListId: string; title: string }>,
-): KnownBlock[] {
-  const buttons = tasks.slice(0, 5).map((t) => ({
-    type: 'button' as const,
-    text: {
-      type: 'plain_text' as const,
-      text:
-        tasks.length === 1
-          ? 'Get AI Work Prompt'
-          : `AI Prompt: ${t.title.slice(0, 22)}${t.title.length > 22 ? '…' : ''}`,
-    },
-    action_id: ACTION_IDS.COPY_AI_PROMPT,
-    value: JSON.stringify({ taskId: t.slackItemId, listId: t.slackListId }),
-  }));
+export interface AssignmentCardItem {
+  slackItemId: string;
+  slackListId: string;
+  title: string;
+  company?: string | null;
+  dueDate?: string | null;
+  dueTime?: string | null;
+  status?: string | null;
+  priority?: string | null;
+  doneWhen?: string | null;
+  subtasksCount?: number;
+}
 
+function compactText(raw: string | null | undefined, maxLen = 220): string {
+  const s = (raw ?? '').replace(/\s+/g, ' ').trim();
+  if (!s) return '_No definition of done set_';
+  return s.length > maxLen ? `${s.slice(0, maxLen - 1)}…` : s;
+}
+
+export function buildAssignmentDmBlocks(
+  summaryMarkdownOrActor: string,
+  tasks: AssignmentCardItem[],
+): KnownBlock[] {
+  // Single-task compact SS2 layout matching reminder cards cleanly without long paragraphs
+  if (tasks.length === 1) {
+    const t = tasks[0]!;
+    const co = t.company ? `[${t.company}] ` : '';
+    const dueStr = t.dueDate
+      ? `${t.dueDate}${t.dueTime ? ` at ${t.dueTime} (Asia/Dubai)` : ''}`
+      : 'No due date';
+    const priText =
+      t.priority && t.priority !== 'normal' ? ` · Priority: *${t.priority.toUpperCase()}*` : '';
+    const stepHint =
+      t.subtasksCount && t.subtasksCount > 0
+        ? ` (${t.subtasksCount} checklist steps in Pulse)`
+        : '';
+    const payloadValue = JSON.stringify({
+      taskId: t.slackItemId,
+      listId: t.slackListId,
+    });
+    const intro = summaryMarkdownOrActor.startsWith('<@')
+      ? summaryMarkdownOrActor.split('\n')[0]!
+      : 'New task assigned to you:';
+
+    return [
+      {
+        type: 'section',
+        text: {
+          type: 'mrkdwn',
+          text: `${intro}\n\n*${co}${t.title}*`,
+        },
+      },
+      {
+        type: 'section',
+        fields: [
+          { type: 'mrkdwn', text: `*Due:*\n${dueStr}` },
+          { type: 'mrkdwn', text: `*Status:*\n${t.status || 'Not started'}${priText}` },
+        ],
+      },
+      {
+        type: 'section',
+        text: {
+          type: 'mrkdwn',
+          text: `*Done when:*${stepHint}\n${compactText(t.doneWhen, 220)}`,
+        },
+      },
+      {
+        type: 'actions',
+        block_id: `pulse_assign_actions_${t.slackItemId}`,
+        elements: [
+          {
+            type: 'button',
+            text: { type: 'plain_text', text: 'Mark done' },
+            style: 'primary',
+            action_id: ACTION_IDS.MARK_DONE,
+            value: payloadValue,
+          },
+          {
+            type: 'button',
+            text: { type: 'plain_text', text: 'Snooze 1 day' },
+            action_id: ACTION_IDS.SNOOZE_1D,
+            value: payloadValue,
+          },
+          {
+            type: 'button',
+            text: { type: 'plain_text', text: 'Blocked' },
+            style: 'danger',
+            action_id: ACTION_IDS.BLOCKED,
+            value: payloadValue,
+          },
+          {
+            type: 'button',
+            text: { type: 'plain_text', text: 'Not mine' },
+            action_id: ACTION_IDS.NOT_MINE,
+            value: payloadValue,
+          },
+          {
+            type: 'button',
+            text: { type: 'plain_text', text: 'Get AI Work Prompt' },
+            action_id: ACTION_IDS.COPY_AI_PROMPT,
+            value: payloadValue,
+          },
+        ],
+      },
+    ];
+  }
+
+  // Multi-task batch: keep compact scannable rows + AI Prompt buttons
   const blocks: KnownBlock[] = [
     {
       type: 'section',
-      text: { type: 'mrkdwn', text: summaryMarkdown },
+      text: { type: 'mrkdwn', text: summaryMarkdownOrActor },
     },
   ];
-  if (buttons.length > 0) {
+  for (const t of tasks.slice(0, 5)) {
+    const co = t.company ? `[${t.company}] ` : '';
+    const dueStr = t.dueDate ? `${t.dueDate}${t.dueTime ? ` ${t.dueTime}` : ''}` : 'No due date';
+    const payloadValue = JSON.stringify({ taskId: t.slackItemId, listId: t.slackListId });
+    blocks.push({
+      type: 'section',
+      text: {
+        type: 'mrkdwn',
+        text: `*${co}${t.title}*\nDue: ${dueStr} · ${compactText(t.doneWhen, 140)}`,
+      },
+    });
     blocks.push({
       type: 'actions',
-      elements: buttons,
+      block_id: `pulse_assign_actions_${t.slackItemId}`,
+      elements: [
+        {
+          type: 'button',
+          text: { type: 'plain_text', text: 'Mark done' },
+          style: 'primary',
+          action_id: ACTION_IDS.MARK_DONE,
+          value: payloadValue,
+        },
+        {
+          type: 'button',
+          text: { type: 'plain_text', text: 'Blocked' },
+          style: 'danger',
+          action_id: ACTION_IDS.BLOCKED,
+          value: payloadValue,
+        },
+        {
+          type: 'button',
+          text: { type: 'plain_text', text: 'Get AI Work Prompt' },
+          action_id: ACTION_IDS.COPY_AI_PROMPT,
+          value: payloadValue,
+        },
+      ],
     });
   }
   return blocks;
